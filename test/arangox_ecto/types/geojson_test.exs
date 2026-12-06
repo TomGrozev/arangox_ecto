@@ -93,21 +93,26 @@ defmodule ArangoXEctoTest.Types.GeojsonTest do
         "properties" => %{"address" => "123 Fake St"}
       }
 
-      assert {:error, [{:message, "invalid coordinate type :lon"}]} = GeoJSON.cast(location)
+      assert {:error, [{:message, "expected a numeric coordinate, got: :lon"}]} =
+               GeoJSON.cast(location)
 
-      assert {:error, [{:message, "coordinate must be a number"}]} = GeoJSON.cast(location2)
+      assert {:error, [{:message, "given string is not a textual representation of a float"}]} =
+               GeoJSON.cast(location2)
     end
   end
 
   describe "load/1" do
     test "it can load a point" do
-      location = %Geo.Point{coordinates: {100.0, 0.0}}
+      location = %Geo.Point{coordinates: {100.0, 0.0}, srid: 4326}
 
       assert {:ok, ^location} = GeoJSON.load(%{"type" => "Point", "coordinates" => [100.0, 0.0]})
     end
 
     test "it can load a polygon" do
-      polygon = %Geo.Polygon{coordinates: [[{100.0, 0.0}, {99.0, 0.0}, {98.0, 1.0}]]}
+      polygon = %Geo.Polygon{
+        coordinates: [[{100.0, 0.0}, {99.0, 0.0}, {98.0, 1.0}]],
+        srid: 4326
+      }
 
       assert {:ok, ^polygon} =
                GeoJSON.load(%{

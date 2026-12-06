@@ -32,6 +32,10 @@ defmodule ArangoXEcto.Types.GeoJSON do
       cast(geo)
     end
     |> process_error()
+  rescue
+    # geo 4 raises on coordinates that are not numeric; an Ecto type must
+    # report a cast error instead.
+    e in ArgumentError -> {:error, [message: e.message]}
   end
 
   def cast(_), do: :error

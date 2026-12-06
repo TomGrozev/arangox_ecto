@@ -340,39 +340,31 @@ defmodule ArangoXEcto.Query do
   end
 
   defp create_names(%{sources: sources}) do
-    create_names(sources, 0, tuple_size(sources), 0) |> List.to_tuple()
+    create_names(sources, 0, tuple_size(sources)) |> List.to_tuple()
   end
 
-  defp create_names(sources, pos, limit, acc) when pos < limit do
-    {current, count} =
+  defp create_names(sources, pos, limit) when pos < limit do
+    current =
       case elem(sources, pos) do
-        {:fragment, _, _} = frag ->
-          {processed_frag, new_acc} = fragment_with_count(frag, acc)
-          name = ["frag", Integer.to_string(pos)]
-          {{expr(processed_frag, sources, nil), name, nil}, new_acc}
+        # Rendered from the normalized from/join source in get_source/4, whose parameter
+        # placeholders the planner has already numbered; the copy in `sources` is unnumbered.
+        {:fragment, _, _} ->
+          {nil, ["frag", Integer.to_string(pos)], nil}
 
         {coll, schema, _} ->
           stripped_coll = String.replace(coll, ~r/[^A-Za-z]/, "")
           name = [String.first(stripped_coll), Integer.to_string(pos)]
-          {{quote_collection(coll), name, schema}, acc}
+          {quote_collection(coll), name, schema}
 
         %Ecto.SubQuery{} ->
           raise "Subqueries are not supported."
       end
 
-    [current | create_names(sources, pos + 1, limit, count)]
+    [current | create_names(sources, pos + 1, limit)]
   end
 
-  defp create_names(_sources, pos, pos, _) do
+  defp create_names(_sources, pos, pos) do
     []
-  end
-
-  defp fragment_with_count(frag, count) do
-    Macro.prewalk(frag, 0, fn
-      {:^, meta, [idx]}, acc -> {{:^, meta, [idx + count]}, acc + idx + count}
-      {:splice, _, [_, len]} = ast, acc -> {ast, acc + len}
-      other, acc -> {other, acc}
-    end)
   end
 
   defp from(%Query{from: from} = query, sources) do
@@ -581,8 +573,15 @@ defmodule ArangoXEcto.Query do
 
   defp get_source(query, sources, ix, source) do
     {expr, name, _schema} = elem(sources, ix)
-    {expr || paren_expr(source, sources, query), name}
+    {expr || source_expr(source, sources, query), name}
   end
+
+  defp source_expr(%{source: source}, sources, query), do: source_expr(source, sources, query)
+
+  defp source_expr({{:fragment, _, _} = fragment, _schema}, sources, query),
+    do: expr(fragment, sources, query)
+
+  defp source_expr(source, sources, query), do: expr(source, sources, query)
 
   defp boolean(_name, [], _sources, _query), do: []
 
@@ -764,13 +763,8 @@ defmodule ArangoXEcto.Query do
   defp expr(false, _sources, _query), do: "FALSE"
 
   defp name_from_sources(sources, idx) do
-    case elem(sources, idx) do
-      {:fragment, _, _} ->
-        ["frag#{idx}"]
-
-      {_, name, _} ->
-        [name]
-    end
+    {_, name, _} = elem(sources, idx)
+    [name]
   end
 
   defp op_to_binary({op, _, [_, _]} = expr, sources, query) when op in @binary_ops,

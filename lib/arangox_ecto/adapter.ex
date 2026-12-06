@@ -31,6 +31,25 @@ defmodule ArangoXEcto.Adapter do
     :repo
   ]
 
+  # Repo configuration read by Ecto or by this adapter. Arangox 0.8 warns about
+  # every option it does not know, so these must not be forwarded to it.
+  @ecto_opts [
+    :adapter,
+    :log,
+    :migration_lock,
+    :migration_primary_key,
+    :migration_source,
+    :migration_timestamps,
+    :otp_app,
+    :pool_timeout,
+    :priv,
+    :repo,
+    :stacktrace,
+    :start_apps_before_migration,
+    :static,
+    :telemetry_prefix
+  ]
+
   @doc """
   Initialise adapter with `config`
   """
@@ -68,9 +87,26 @@ defmodule ArangoXEcto.Adapter do
     config = adapter_config(config)
     opts = Keyword.take(config, @pool_opts) |> with_count()
     meta = %{telemetry: telemetry, stacktrace: stacktrace, opts: opts}
-    child = Arangox.child_spec(config)
+    child = Arangox.child_spec(arangox_opts(config))
 
     {:ok, child, meta}
+  end
+
+  # Translates a repo configuration into one Arangox accepts. `:username` and
+  # `:password` stay supported repo keys but are no longer Arangox options.
+  @doc false
+  @spec arangox_opts(Keyword.t()) :: Keyword.t()
+  def arangox_opts(config) do
+    {username, config} = Keyword.pop(config, :username)
+    {password, config} = Keyword.pop(config, :password)
+
+    config = Keyword.drop(config, @ecto_opts)
+
+    if Keyword.has_key?(config, :auth) or (is_nil(username) and is_nil(password)) do
+      config
+    else
+      Keyword.put(config, :auth, {:basic, username, password})
+    end
   end
 
   defp adapter_config(config) do
@@ -470,6 +506,8 @@ defmodule ArangoXEcto.Adapter do
   defp process_query(%Arangox.Request{method: method, path: path, headers: headers}) do
     "(#{Atom.to_string(method) |> String.upcase()}) (Path: #{path}) (Header: #{inspect(headers)})"
   end
+
+  defp process_query(%Arangox.Query{query: statement}), do: statement
 
   defp process_query(query), do: String.Chars.to_string(query)
 

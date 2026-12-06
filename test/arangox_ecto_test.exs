@@ -25,7 +25,7 @@ defmodule ArangoXEctoTest do
 
       {:error, %Arangox.Error{error_num: 1501}} = ArangoXEcto.aql_query(TestRepo, query)
 
-      assert_raise Arangox.Error, ~r/\[400\] \[1501\] AQL: syntax error/i, fn ->
+      assert_raise Arangox.Error, ~r/\[400\] \[1501\] syntax error/i, fn ->
         ArangoXEcto.aql_query!(TestRepo, query)
       end
     end
@@ -35,7 +35,7 @@ defmodule ArangoXEctoTest do
 
       {:error, %Arangox.Error{error_num: 1203}} = ArangoXEcto.aql_query(TestRepo, query)
 
-      assert_raise Arangox.Error, ~r/\[404\] \[1203\] AQL: collection or view not found/, fn ->
+      assert_raise Arangox.Error, ~r/\[404\] \[1203\] collection or view not found/, fn ->
         ArangoXEcto.aql_query!(TestRepo, query)
       end
     end

@@ -610,7 +610,7 @@ defmodule ArangoXEcto do
         function,
         path,
         body \\ "",
-        headers \\ %{},
+        headers \\ [],
         opts \\ []
       )
 
@@ -628,7 +628,7 @@ defmodule ArangoXEcto do
 
     if function in @allowed_arangox_funcs and
          function in Keyword.keys(Arangox.__info__(:functions)) do
-      Arangox.request(conn, function, path, body, headers, opts)
+      Arangox.request(conn, function, path, body, normalize_headers(headers), opts)
       |> do_result()
     else
       raise ArgumentError, "Invalid function [#{function}] passed to `Arangox` module"
@@ -640,6 +640,12 @@ defmodule ArangoXEcto do
 
     api_query(adapter_meta, function, path, body, headers, opts)
   end
+
+  # Arangox 0.8 takes headers only as an ordered list. Maps were accepted
+  # before, so keep translating them for callers that still pass one.
+  defp normalize_headers(headers) when is_map(headers), do: Map.to_list(headers)
+  defp normalize_headers(headers) when is_list(headers), do: headers
+  defp normalize_headers(nil), do: []
 
   @doc """
   Creates an edge between two modules

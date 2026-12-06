@@ -15,7 +15,7 @@ defmodule ArangoXEcto.Behaviour.Storage do
     maintenance_database = Keyword.get(opts, :maintenance_database, @default_maintenance_database)
     opts = Keyword.put(opts, :database, maintenance_database)
 
-    fun = fn conn, opts -> Arangox.post(conn, "/_api/database", %{name: database}, opts) end
+    fun = fn conn, opts -> Arangox.post(conn, "/_api/database", %{name: database}, [], opts) end
 
     case run_query(fun, opts) do
       {:ok, _} -> :ok
@@ -34,7 +34,7 @@ defmodule ArangoXEcto.Behaviour.Storage do
     maintenance_database = Keyword.get(opts, :maintenance_database, @default_maintenance_database)
     opts = Keyword.put(opts, :database, maintenance_database)
 
-    fun = fn conn, opts -> Arangox.get(conn, "/_api/database", opts) end
+    fun = fn conn, opts -> Arangox.get(conn, "/_api/database", [], opts) end
 
     case run_query(fun, opts) do
       {:ok, %{body: %{"result" => dbs}}} ->
@@ -55,7 +55,7 @@ defmodule ArangoXEcto.Behaviour.Storage do
     maintenance_database = Keyword.get(opts, :maintenance_database, @default_maintenance_database)
     opts = Keyword.put(opts, :database, maintenance_database)
 
-    fun = fn conn, opts -> Arangox.delete(conn, "/_api/database/#{database}", opts) end
+    fun = fn conn, opts -> Arangox.delete(conn, "/_api/database/#{database}", [], opts) end
 
     case run_query(fun, opts) do
       {:ok, _} -> :ok
@@ -69,7 +69,8 @@ defmodule ArangoXEcto.Behaviour.Storage do
 
     opts =
       opts
-      |> Keyword.drop([:name, :log, :pool, :pool_size, :telemetry_prefix])
+      |> Keyword.drop([:name, :pool, :pool_size])
+      |> ArangoXEcto.Adapter.arangox_opts()
       |> Keyword.put(:backoff_type, :stop)
       |> Keyword.put(:max_restarts, 0)
 

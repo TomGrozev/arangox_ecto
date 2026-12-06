@@ -801,7 +801,7 @@ defmodule ArangoXEcto.Migrator do
 
     url = ArangoXEcto.__build_connection_url__(meta, "analyzer/#{name}", opts)
 
-    ArangoXEcto.api_query(meta, :delete, url, "", %{}, opts)
+    ArangoXEcto.api_query(meta, :delete, url, "", [], opts)
     |> process_existing(command)
     |> log_execute()
   end

@@ -180,7 +180,7 @@ defmodule ArangoXEcto.Behaviour.Schema do
         Keyword.put(opts, :prefix, prefix)
       )
 
-    case ArangoXEcto.api_query(adapter_meta, :delete, url, "", %{}, opts) do
+    case ArangoXEcto.api_query(adapter_meta, :delete, url, "", [], opts) do
       {:ok, _} -> {:ok, []}
       {:error, %{status: 404}} -> {:error, :stale}
       {:error, %{status: status}} -> {:error, status}
