@@ -511,7 +511,7 @@ defmodule ArangoXEcto.Migrator do
     args =
       collection
       |> Map.from_struct()
-      |> Map.put(:schema, JsonSchema.generate_schema(fields))
+      |> Map.put(:schema, JsonSchema.generate_schema(fields) || collection.schema)
       |> Map.reject(fn {_, v} -> is_nil(v) end)
 
     opts = Keyword.put(opts, :prefix, prefix)
@@ -816,7 +816,13 @@ defmodule ArangoXEcto.Migrator do
     |> log_execute()
   end
 
-  def execute_command(_meta, _command, _opts), do: :ok
+  def execute_command(meta, aql, opts) when is_list(aql) do
+    Enum.map(aql, &execute_command(meta, &1, opts))
+  end
+
+  def execute_command(_meta, command, _opts) do
+    raise Ecto.MigrationError, "unsupported migration command: #{inspect(command)}"
+  end
 
   ###########
   # Helpers #
@@ -829,22 +835,31 @@ defmodule ArangoXEcto.Migrator do
 
     Enum.reduce(subcommands, view, fn
       {:add_sort, field, direction}, acc ->
-        Map.update!(acc, :primarySort, &[%{field: field, direction: direction} | &1])
+        Map.update!(acc, :primarySort, &(&1 ++ [%{field: field, direction: direction}]))
 
       {:add_store, fields, compression}, acc ->
-        Map.update!(acc, :storedValues, &[%{fields: fields, compression: compression} | &1])
+        Map.update!(acc, :storedValues, &(&1 ++ [%{fields: fields, compression: compression}]))
 
       {:add_link, schema_name, link}, acc ->
-        schema_name =
-          if is_atom(schema_name) and function_exported?(schema_name, :__schema__, 1) do
-            schema_name.__schema__(:source)
-          else
-            schema_name
-          end
+        put_in(acc, [:links, schema_name(schema_name)], Link.to_map(link))
 
-        put_in(acc, [:links, schema_name], Link.to_map(link))
+      {:remove_link, schema_name}, acc ->
+        put_in(acc, [:links, schema_name(schema_name)], nil)
+
+      {:remove_link, schema_name, _link}, acc ->
+        put_in(acc, [:links, schema_name(schema_name)], nil)
     end)
   end
+
+  defp schema_name(name) when is_atom(name) do
+    if function_exported?(name, :__schema__, 1) do
+      name.__schema__(:source)
+    else
+      name
+    end
+  end
+
+  defp schema_name(name), do: name
 
   defp get_index_id_by_name(meta, %Index{collection_name: collection_name, name: name}, opts) do
     ArangoXEcto.api_query(
@@ -1054,10 +1069,8 @@ defmodule ArangoXEcto.Migrator do
     async_migrate(repo, config, version, module, :up, opts, fn ->
       attempt(repo, config, version, module, :forward, :up, :up, opts) ||
         attempt(repo, config, version, module, :forward, :change, :up, opts) ||
-        {:error,
-         Ecto.MigrationError.exception(
-           "#{inspect(module)} does not implement a `up/0` or `change/0` function"
-         )}
+        raise Ecto.MigrationError,
+              "#{inspect(module)} does not implement a `up/0` or `change/0` function"
     end)
   end
 
@@ -1065,10 +1078,8 @@ defmodule ArangoXEcto.Migrator do
     async_migrate(repo, config, version, module, :down, opts, fn ->
       attempt(repo, config, version, module, :forward, :down, :down, opts) ||
         attempt(repo, config, version, module, :backward, :change, :down, opts) ||
-        {:error,
-         Ecto.MigrationError.exception(
-           "#{inspect(module)} does not implement a `down/0` or `change/0` function"
-         )}
+        raise Ecto.MigrationError,
+              "#{inspect(module)} does not implement a `down/0` or `change/0` function"
     end)
   end
 

@@ -241,6 +241,9 @@ defmodule ArangoXEcto.Association do
       * `defaults` - default fields used when building the association
       * `relationship` - The relationship to the specified schema, default `:parent`
       * `on_replace` - The action taken on associations when schema is replaced
+      * `on_delete` - The action taken on associations when the schema is deleted.
+        `:delete_all` removes the connecting edges and the related documents
+        reached through them, only in the association's declared collections.
     """
     @moduledoc since: "2.0.0"
 
@@ -442,7 +445,9 @@ defmodule ArangoXEcto.Association do
     def assoc_query(assoc, _, ids) do
       %{queryables: queryables, edge: edge, direction: direction} = assoc
 
-      get_related(edge, queryables, ids, direction)
+      edge
+      |> get_related(queryables, ids, direction)
+      |> apply_where(assoc.where)
     end
 
     @impl true
@@ -471,7 +476,7 @@ defmodule ArangoXEcto.Association do
     end
 
     def on_repo_change(
-          %{edge: edge},
+          %{edge: edge, direction: direction},
           %{repo: repo, data: owner},
           %{action: :delete, data: related},
           adapter,
@@ -479,11 +484,12 @@ defmodule ArangoXEcto.Association do
         ) do
       owner_value = dump!(:delete, edge, owner, adapter)
       related_value = dump!(:delete, edge, related, adapter)
+      {from_value, to_value} = join_values(direction, owner_value, related_value)
 
       query =
         edge
-        |> where([e], e._from == ^owner_value)
-        |> where([e], e._to == ^related_value)
+        |> where([e], e._from == ^from_value)
+        |> where([e], e._to == ^to_value)
 
       query = %{query | prefix: owner.__meta__.prefix}
       repo.delete_all(query, opts)
@@ -491,7 +497,7 @@ defmodule ArangoXEcto.Association do
     end
 
     def on_repo_change(
-          %{field: field, edge: edge},
+          %{field: field, edge: edge, direction: direction},
           %{repo: repo, data: owner} = parent_changeset,
           %{action: action} = changeset,
           adapter,
@@ -501,25 +507,48 @@ defmodule ArangoXEcto.Association do
 
       with {:ok, related} <- apply(repo, action, [changeset, opts]) do
         if insert_join?(parent_changeset, changeset, field) do
-          owner_value = dump!(:delete, edge, owner, adapter)
-          related_value = dump!(:delete, edge, related, adapter)
-          data = %{_from: owner_value, _to: related_value}
-
-          case insert_join(edge, parent_changeset, data, opts) do
-            {:error, join_changeset} ->
-              {:error,
-               %{
-                 changeset
-                 | errors: join_changeset.errors ++ changeset.errors,
-                   valid?: join_changeset.valid? and changeset.valid?
-               }}
-
-            _ ->
-              {:ok, related}
-          end
+          insert_join_or_error(
+            parent_changeset,
+            changeset,
+            related,
+            edge,
+            owner,
+            direction,
+            adapter,
+            opts
+          )
         else
           {:ok, related}
         end
+      end
+    end
+
+    defp insert_join_or_error(
+           parent_changeset,
+           changeset,
+           related,
+           edge,
+           owner,
+           direction,
+           adapter,
+           opts
+         ) do
+      owner_value = dump!(:delete, edge, owner, adapter)
+      related_value = dump!(:delete, edge, related, adapter)
+      {from_value, to_value} = join_values(direction, owner_value, related_value)
+      data = %{_from: from_value, _to: to_value}
+
+      case insert_join(edge, parent_changeset, data, opts) do
+        {:error, join_changeset} ->
+          {:error,
+           %{
+             changeset
+             | errors: join_changeset.errors ++ changeset.errors,
+               valid?: join_changeset.valid? and changeset.valid?
+           }}
+
+        _ ->
+          {:ok, related}
       end
     end
 
@@ -564,6 +593,10 @@ defmodule ArangoXEcto.Association do
       field!(action, struct, :__id__)
     end
 
+    # An inbound edge is stored with the from and to vertices swapped.
+    defp join_values(:outbound, owner, related), do: {owner, related}
+    defp join_values(:inbound, owner, related), do: {related, owner}
+
     ## Relation callbacks
     @behaviour Ecto.Changeset.Relation
 
@@ -588,11 +621,13 @@ defmodule ArangoXEcto.Association do
           %{edge: edge, queryables: queryables, direction: direction},
           parent,
           repo_name,
-          {%{opts: opts}, _}
+          {_adapter_meta, opts}
         ) do
       if value = Map.get(parent, :__id__) do
         collections =
-          Enum.map(queryables, & &1.__schema__(:source))
+          queryables
+          |> Enum.map(& &1.__schema__(:source))
+          |> Enum.uniq()
 
         direction_str =
           direction
@@ -601,22 +636,76 @@ defmodule ArangoXEcto.Association do
 
         edge_source = edge.__schema__(:source)
 
-        ArangoXEcto.aql_query(
-          repo_name,
-          """
-          FOR v, e IN 1..1 #{direction_str} @id @edge OPTIONS {vertexCollections: @collections}
-            REMOVE e._key in #{edge_source}
-            #{remove_queries(collections)}
-          """,
-          [id: value, edge: edge_source, collections: collections],
-          opts
+        {removals, collection_vars} =
+          collections
+          |> Enum.with_index()
+          |> Enum.map_reduce([], fn {collection, index}, acc ->
+            removal =
+              "FOR related_#{index} IN related " <>
+                "FILTER IS_SAME_COLLECTION(@collection#{index}, related_#{index}.vertex) " <>
+                "REMOVE related_#{index}.vertex IN @@collection#{index}"
+
+            vars = [
+              {:"collection#{index}", collection},
+              {:"@collection#{index}", collection}
+            ]
+
+            {removal, vars ++ acc}
+          end)
+
+        query = """
+        LET related = (
+          FOR v, e IN 1..1 #{direction_str} @id @@edge
+            OPTIONS {vertexCollections: @collections}
+          RETURN {vertex: v, edge: e}
         )
+        FOR entry IN related REMOVE entry.edge IN @@edge
+        #{Enum.join(removals, "\n")}
+        """
+
+        vars =
+          [{:id, value}, {:"@edge", edge_source}, {:collections, collections}] ++
+            collection_vars
+
+        opts =
+          case Ecto.get_meta(parent, :prefix) do
+            nil -> opts
+            prefix -> Keyword.put_new(opts, :prefix, prefix)
+          end
+
+        ArangoXEcto.aql_query!(repo_name, query, vars, opts)
+        :ok
       end
     end
 
-    defp remove_queries(collections) do
-      Enum.map_join(collections, " ", fn collection ->
-        "REMOVE v._key IN #{collection} OPTIONS { ignoreErrors: true }"
+    # `where` conditions are written for the related schema, which is the
+    # second binding in the generated query (the first is the parent ids).
+    defp apply_where(query, []), do: query
+
+    defp apply_where(query, conditions) do
+      %{wheres: [boolean]} = Ecto.Association.combine_assoc_query(%Ecto.Query{}, conditions)
+
+      boolean = %{
+        boolean
+        | expr: rebind_binding(boolean.expr, 0, 1),
+          params: rebind_params(boolean.params, 0, 1)
+      }
+
+      %{query | wheres: [boolean]}
+    end
+
+    defp rebind_binding(ast, from, to) do
+      Macro.prewalk(ast, fn
+        {:&, meta, [^from]} -> {:&, meta, [to]}
+        other -> other
+      end)
+    end
+
+    defp rebind_params(params, from, to) do
+      Enum.map(params, fn
+        {value, {^from, key}} -> {value, {to, key}}
+        {value, {:in, {^from, key}}} -> {value, {:in, {to, key}}}
+        other -> other
       end)
     end
 
@@ -748,6 +837,11 @@ defmodule ArangoXEcto.Association do
                       replaced when casting or manipulating the parent changeset.
     * `:on_delete` - The action taken on the association when the record is
                       deleted when casting or manipulating the parent changeset.
+                      `:delete_all` removes the edges connecting the record to
+                      the related documents and those documents themselves. It
+                      only acts on the schemas declared in `:queryables`, and a
+                      document in another collection is left untouched even if
+                      it shares a key with a removed document.
     * `:where` - A filter for the association. See "Filtering associations" in 
                 `Ecto.Schema.has_many/3`.
     * `:unique` - When true, checks if the associated entries are unique 

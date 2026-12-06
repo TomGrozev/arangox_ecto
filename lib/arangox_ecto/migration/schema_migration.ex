@@ -103,7 +103,7 @@ defmodule ArangoXEcto.Migration.SchemaMigration do
   end
 
   defp create_migrations_collection(repo, source, opts) do
-    collection = Collection.new(source, isSystem: true)
+    collection = Collection.new(source, isSystem: true, prefix: opts[:prefix])
 
     commands = [
       {:add, :version, :integer, primary_key: true},

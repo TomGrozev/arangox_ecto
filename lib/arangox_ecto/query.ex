@@ -65,17 +65,19 @@ defmodule ArangoXEcto.Query do
   """
   @spec all(Query.t()) :: binary()
   def all(%Query{} = query) do
+    ensure_supported(query)
+
     sources = create_names(query)
 
     from = from(query, sources)
-    join = join(query, sources)
     search = search_where(query, sources)
+    join = join(query, sources)
     where = where(query, sources)
     order_by = order_by(query, sources)
     offset_and_limit = offset_and_limit(query, sources)
     select = select(query, sources)
 
-    IO.iodata_to_binary([from, join, search, where, order_by, offset_and_limit, select])
+    IO.iodata_to_binary([from, search, join, where, order_by, offset_and_limit, select])
   end
 
   @doc """
@@ -84,6 +86,7 @@ defmodule ArangoXEcto.Query do
   @spec delete_all(Query.t()) :: binary()
   def delete_all(query) do
     ensure_not_view(query)
+    ensure_supported(query)
 
     sources = create_names(query)
 
@@ -104,6 +107,7 @@ defmodule ArangoXEcto.Query do
   @spec update_all(Query.t()) :: binary()
   def update_all(query) do
     ensure_not_view(query)
+    ensure_supported(query)
 
     sources = create_names(query)
 
@@ -243,27 +247,26 @@ defmodule ArangoXEcto.Query do
   defmacro graph(range, direction, source, edge_graph, opts \\ [])
 
   defmacro graph({:.., _, [min, max]}, direction, source, edge_graph, opts) do
+    if not is_integer(min) or not is_integer(max) do
+      raise ArgumentError, "graph range must be literal integers"
+    end
+
     if min < 0 or max < min do
       raise ArgumentError,
             "graph range min must be positive and max must be greater or equal to the min"
     end
 
-    if not match?({:^, _, _}, direction) and direction not in [:inbound, :outbound, :any] do
+    if direction not in [:inbound, :outbound, :any] do
       raise ArgumentError,
-            "graph direction can only be :inbound, :outbound or :any"
+            "graph direction must be a literal :inbound, :outbound or :any, got: #{inspect(direction)}"
     end
 
-    direction =
-      if is_atom(direction) do
-        Atom.to_string(direction) |> String.upcase()
-      else
-        direction
-      end
+    direction = direction |> Atom.to_string() |> String.upcase()
 
     query_string =
       [
         "#{min}..#{max}",
-        quote(do: unquote(direction)),
+        direction,
         "?",
         "?"
       ]
@@ -310,6 +313,33 @@ defmodule ArangoXEcto.Query do
     end
   end
 
+  # AQL cannot express these Ecto features, and silently ignoring them returns wrong data.
+  defp ensure_supported(query) do
+    ensure_absent(query, query.group_bys, "group_by")
+    ensure_absent(query, query.havings, "having")
+    ensure_absent(query, query.combinations, "combinations")
+    ensure_absent(query, query.with_ctes, "with_ctes")
+    ensure_no_with_ties(query)
+    ensure_distinct_limit(query)
+  end
+
+  defp ensure_absent(_query, value, _feature) when value in [nil, []], do: :ok
+
+  defp ensure_absent(query, _value, feature),
+    do: error!(query, "#{feature} is not supported by AQL")
+
+  defp ensure_no_with_ties(%Query{limit: %{with_ties: true}} = query),
+    do: error!(query, "limit with ties is not supported by AQL")
+
+  defp ensure_no_with_ties(_query), do: :ok
+
+  # AQL applies RETURN DISTINCT after LIMIT, so the result would drop rows.
+  defp ensure_distinct_limit(%Query{distinct: %{expr: true}, limit: limit} = query)
+       when limit != nil,
+       do: error!(query, "DISTINCT with LIMIT is not supported by AQL")
+
+  defp ensure_distinct_limit(_query), do: :ok
+
   defp build_search(op, query, binding, expr, env) do
     {query, binding} = Builder.escape_binding(query, binding, env)
     {expr, {params, acc}} = Builder.Filter.escape(:search, expr, 0, binding, env)
@@ -339,17 +369,23 @@ defmodule ArangoXEcto.Query do
     |> create_names()
   end
 
-  defp create_names(%{sources: sources}) do
-    create_names(sources, 0, tuple_size(sources)) |> List.to_tuple()
+  defp create_names(%{sources: sources} = query) do
+    create_names(query, sources, 0, tuple_size(sources)) |> List.to_tuple()
   end
 
-  defp create_names(sources, pos, limit) when pos < limit do
+  defp create_names(query, sources, pos, limit) when pos < limit do
     current =
       case elem(sources, pos) do
         # Rendered from the normalized from/join source in get_source/4, whose parameter
         # placeholders the planner has already numbered; the copy in `sources` is unnumbered.
         {:fragment, _, _} ->
           {nil, ["frag", Integer.to_string(pos)], nil}
+
+        {{:fragment, _, _}, schema, _} ->
+          {nil, ["frag", Integer.to_string(pos)], schema}
+
+        {:values, _, _} ->
+          error!(query, "values/2 sources are not supported by AQL")
 
         {coll, schema, _} ->
           stripped_coll = String.replace(coll, ~r/[^A-Za-z]/, "")
@@ -360,10 +396,10 @@ defmodule ArangoXEcto.Query do
           raise "Subqueries are not supported."
       end
 
-    [current | create_names(sources, pos + 1, limit)]
+    [current | create_names(query, sources, pos + 1, limit)]
   end
 
-  defp create_names(_sources, pos, pos) do
+  defp create_names(_query, _sources, pos, pos) do
     []
   end
 
@@ -420,6 +456,11 @@ defmodule ArangoXEcto.Query do
     case dir do
       :asc -> str
       :desc -> [str | " DESC"]
+      # AQL sorts nulls first for ASC and last for DESC, matching these Ecto directions.
+      :asc_nulls_first -> str
+      :desc_nulls_last -> [str | " DESC"]
+      :asc_nulls_last -> error!(query, "order_by :asc_nulls_last is not supported by AQL")
+      :desc_nulls_first -> error!(query, "order_by :desc_nulls_first is not supported by AQL")
     end
   end
 
@@ -481,8 +522,20 @@ defmodule ArangoXEcto.Query do
     end)
   end
 
+  defp get_collect_or_fields({1, 0}, [{:count, _, [field, :distinct]}], sources, query) do
+    {[], ["COUNT_DISTINCT(", expr(field, sources, query), ")"]}
+  end
+
   defp get_collect_or_fields({1, 0}, [{:count, _, value}], sources, _query),
     do: {count_field(value, sources), [count_name(value, sources)]}
+
+  # AQL has no scalar aggregate functions: they must be collected over the rows.
+  defp get_collect_or_fields({0, 1}, [{agg, _, [field]}], sources, query)
+       when agg in [:sum, :avg, :min, :max] do
+    name = [Atom.to_string(agg), "_value"]
+    func = agg_to_aql(agg)
+    {[" COLLECT AGGREGATE ", name, " = ", func, "(", expr(field, sources, query), ")"], [name]}
+  end
 
   defp get_collect_or_fields({0, f}, fields, sources, query) when f > 0 do
     values =
@@ -525,6 +578,9 @@ defmodule ArangoXEcto.Query do
   defp count_field(field, sources),
     do: [" COLLECT ", ["WITH COUNT INTO ", count_name(field, sources)]]
 
+  defp agg_to_aql(:avg), do: "AVERAGE"
+  defp agg_to_aql(agg), do: agg |> Atom.to_string() |> String.upcase()
+
   defp update_fields(%Query{from: from, updates: updates} = query, sources) do
     {_from, name} = get_source(query, sources, 0, from)
 
@@ -558,7 +614,7 @@ defmodule ArangoXEcto.Query do
     do: ["PUSH(", name, ?., quoted_key, ", ", expr(value, sources, query), ")"]
 
   defp update_op_value(:pull, name, quoted_key, value, sources, query),
-    do: ["REMOVE_VALUE(", name, ?., quoted_key, ", ", expr(value, sources, query), ", 1)"]
+    do: ["REMOVE_VALUE(", name, ?., quoted_key, ", ", expr(value, sources, query), ")"]
 
   defp update_op_value(cmd, _name, _quoted_key, _value, _sources, query),
     do: error!(query, "Unknown update operation #{inspect(cmd)} for AQL")
@@ -619,6 +675,10 @@ defmodule ArangoXEcto.Query do
     >=: " >= ",
     <: " < ",
     >: " > ",
+    +: " + ",
+    -: " - ",
+    *: " * ",
+    /: " / ",
     and: " && ",
     or: " || ",
     like: " LIKE "
@@ -671,11 +731,6 @@ defmodule ArangoXEcto.Query do
     end)
   end
 
-  defp expr({:splice, _, [{:^, m, [idx]}, count]}, sources, query) do
-    Enum.map(0..(count - 1), &expr({:^, m, [&1 + idx]}, sources, query))
-    |> Enum.intersperse(", ")
-  end
-
   defp expr({:is_nil, _, [arg]}, sources, query) do
     [expr(arg, sources, query) | " == NULL"]
   end
@@ -706,6 +761,8 @@ defmodule ArangoXEcto.Query do
 
     ["DATE_ADD(", Enum.intersperse(args, ", "), ")"]
   end
+
+  defp expr({:identifier, _, [name]}, _sources, _query), do: quote_name(name)
 
   defp expr({fun, _, args}, sources, query) when is_atom(fun) and is_list(args) do
     case handle_call(fun, length(args)) do
@@ -796,7 +853,7 @@ defmodule ArangoXEcto.Query do
   defp escape_string(value) when is_binary(value) do
     value
     |> :binary.replace("\\", "\\\\", [:global])
-    |> :binary.replace("''", "\\'", [:global])
+    |> :binary.replace("'", "\\'", [:global])
   end
 
   defp error!(nil, message) do

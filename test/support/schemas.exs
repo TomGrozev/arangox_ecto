@@ -47,6 +47,11 @@ defmodule ArangoXEcto.Integration.User do
       on_replace: :raise
     )
 
+    outgoing(:filtered_posts, ArangoXEcto.Integration.Post,
+      edge: ArangoXEcto.Integration.UserPosts,
+      where: [title: "public"]
+    )
+
     has_one(:best_post, ArangoXEcto.Integration.Post)
 
     timestamps()

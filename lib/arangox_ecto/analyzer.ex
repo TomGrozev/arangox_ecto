@@ -401,7 +401,7 @@ defmodule ArangoXEcto.Analyzer do
 
       analyzer =
         Analyzer.new(unquote(name), :pipeline, unquote(features), %{
-          pipeline: Module.get_attribute(__MODULE__, :pipeline)
+          pipeline: Enum.reverse(Module.get_attribute(__MODULE__, :pipeline))
         })
 
       Module.put_attribute(__MODULE__, :analyzers, analyzer)

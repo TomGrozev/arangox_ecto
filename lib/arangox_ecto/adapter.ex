@@ -86,7 +86,8 @@ defmodule ArangoXEcto.Adapter do
 
     config = adapter_config(config)
     opts = Keyword.take(config, @pool_opts) |> with_count()
-    meta = %{telemetry: telemetry, stacktrace: stacktrace, opts: opts}
+    static = Keyword.get(config, :static, true)
+    meta = %{telemetry: telemetry, stacktrace: stacktrace, opts: opts, static: static}
     child = Arangox.child_spec(arangox_opts(config))
 
     {:ok, child, meta}
@@ -194,7 +195,10 @@ defmodule ArangoXEcto.Adapter do
   def loaders(:date, _type), do: [&load_date/1]
   def loaders(:time, _type), do: [&load_time/1]
   def loaders(:utc_datetime, _type), do: [&load_utc_datetime/1]
+  def loaders(:utc_datetime_usec, type), do: [&load_utc_datetime/1, type]
   def loaders(:naive_datetime, _type), do: [&load_naive_datetime/1]
+  def loaders(:naive_datetime_usec, type), do: [&load_naive_datetime/1, type]
+  def loaders(:time_usec, type), do: [&load_time/1, type]
   def loaders(:float, type), do: [&load_float/1, type]
   def loaders(:integer, type), do: [&load_integer/1, type]
   def loaders(:decimal, _type), do: [&load_decimal/1]

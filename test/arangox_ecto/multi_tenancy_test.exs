@@ -5,10 +5,14 @@ defmodule ArangoXEctoTest.MultiTenancyTest do
   alias ArangoXEcto.Integration.User
 
   setup do
-    TestRepo.delete_all(User)
-    TestRepo.delete_all(User, prefix: "tenant1")
+    delete_users()
 
-    :ok
+    # Writes here bypass the sandbox, so later modules would see leftover users.
+    on_exit(fn ->
+      :ok = ArangoXEcto.Sandbox.checkout(TestRepo, sandbox: false, write: ["users"])
+      delete_users()
+      :ok = ArangoXEcto.Sandbox.checkin(TestRepo)
+    end)
   end
 
   describe "using prefix" do
@@ -60,6 +64,12 @@ defmodule ArangoXEctoTest.MultiTenancyTest do
       assert [] = TestRepo.all(User)
       assert [%{first_name: "Bob", last_name: "Smith"}] = TestRepo.all(User, prefix: "tenant1")
     end
+  end
+
+  defp delete_users do
+    TestRepo.delete_all(User)
+    TestRepo.delete_all(User, prefix: "tenant1")
+    :ok
   end
 
   defp raw_prefix_query(db, query) do

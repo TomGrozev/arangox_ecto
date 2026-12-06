@@ -16,13 +16,16 @@ defmodule ArangoXEcto.ViewTest do
     %User{first_name: "Jane", last_name: "Smith", gender: :female} |> TestRepo.insert!()
     :ok = ArangoXEcto.Sandbox.checkin(TestRepo)
 
-    Process.sleep(100)
-
     on_exit(fn ->
       :ok = ArangoXEcto.Sandbox.checkout(TestRepo, sandbox: false, write: ["users"])
       TestRepo.delete_all(User)
       :ok = ArangoXEcto.Sandbox.checkin(TestRepo)
     end)
+
+    # View indexes are eventually consistent; a fixed sleep races consolidation.
+    :ok = ArangoXEcto.Sandbox.checkout(TestRepo, sandbox: false, write: ["users"])
+    await_indexed_users(100)
+    :ok = ArangoXEcto.Sandbox.checkin(TestRepo)
   end
 
   describe "searching using a view" do
@@ -37,10 +40,14 @@ defmodule ArangoXEcto.ViewTest do
     end
 
     test "ecto query can load a view results" do
-      assert [_, %{first_name: "John", last_name: "Smith"}] = TestRepo.all(UsersView)
+      # View result order is not guaranteed, only the set of documents is.
+      assert [%{first_name: "Jane"}, %{first_name: "John", last_name: "Smith"}] =
+               TestRepo.all(UsersView) |> Enum.sort_by(& &1.first_name)
 
-      assert [_, %User{first_name: "John", last_name: "Smith"}] =
-               TestRepo.all(UsersView) |> ArangoXEcto.load(User)
+      assert [%User{first_name: "Jane"}, %User{first_name: "John", last_name: "Smith"}] =
+               TestRepo.all(UsersView)
+               |> ArangoXEcto.load(User)
+               |> Enum.sort_by(& &1.first_name)
     end
 
     test "can search using ecto query" do
@@ -96,7 +103,8 @@ defmodule ArangoXEcto.ViewTest do
       query =
         from(UsersView)
         |> search(last_name: "Smith")
-        |> order_by([uv], fragment("BM25(?)", uv))
+        # Both users score the same, so the name breaks the tie deterministically.
+        |> order_by([uv], [fragment("BM25(?)", uv), uv.first_name])
         |> select([uv], {uv.first_name, fragment("BM25(?)", uv)})
 
       assert [{"Jane", score}, {"John", score}] = TestRepo.all(query)
@@ -114,6 +122,19 @@ defmodule ArangoXEcto.ViewTest do
                  "@view": UsersView.__view__(:name),
                  first_name: "John"
                )
+    end
+  end
+
+  defp await_indexed_users(0), do: flunk("user view index did not catch up")
+
+  defp await_indexed_users(attempts) do
+    case TestRepo.all(UsersView) do
+      [_, _] ->
+        :ok
+
+      _ ->
+        Process.sleep(50)
+        await_indexed_users(attempts - 1)
     end
   end
 end

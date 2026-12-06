@@ -12,6 +12,7 @@ defmodule ArangoXEcto.MixProject do
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       test_coverage: [tool: ExCoveralls],
+      test_ignore_filters: [&String.starts_with?(&1, "test/support/")],
       # Hex
       description: "An ArangoDB adapter for Ecto supporting Ecto queries and graph queries.",
       package: package(),

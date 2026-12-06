@@ -146,7 +146,7 @@ defmodule ArangoXEcto.View do
     quote do
       import ArangoXEcto.View, only: [view: 2]
 
-      @view_options nil
+      @view_options []
 
       Module.register_attribute(__MODULE__, :view_primary_sorts, accumulate: true)
       Module.register_attribute(__MODULE__, :view_stored_values, accumulate: true)

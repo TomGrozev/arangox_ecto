@@ -200,32 +200,40 @@ defmodule ArangoXEcto.Changeset do
   end
 
   defp do_cast(relation, params, nil, allowed_actions, idx, on_cast) do
-    mod = identified_by_fields(relation, params)
+    case identified_by_fields(relation, params) do
+      nil ->
+        :error
 
-    {:ok,
-     get_cast(on_cast, mod, relation)
-     |> apply_on_cast(struct(mod), params, idx)
-     |> put_new_action(:insert)
-     |> check_action!(allowed_actions)}
+      mod ->
+        {:ok,
+         get_cast(on_cast, mod, relation)
+         |> apply_on_cast(struct(mod), params, idx)
+         |> put_new_action(:insert)
+         |> check_action!(allowed_actions)}
+    end
   end
 
   defp do_cast(relation, nil, struct, _allowed_actions, _idx, _on_cast) do
     on_replace(relation, struct)
   end
 
-  # this may never be called... maybe remove??
   defp do_cast(relation, params, struct, allowed_actions, idx, on_cast) do
-    mod = identified_by_fields(relation, params)
-
     {:ok,
-     get_cast(on_cast, mod, relation)
+     get_cast(on_cast, struct.__struct__, relation)
      |> apply_on_cast(struct, params, idx)
      |> put_new_action(:update)
      |> check_action!(allowed_actions)}
   end
 
   defp get_cast(on_cast, _mod, _relation) when is_function(on_cast), do: on_cast
-  defp get_cast(on_cast, mod, _relation) when is_map(on_cast), do: Map.get(on_cast, mod)
+
+  defp get_cast(on_cast, mod, relation) when is_map(on_cast) do
+    Map.get_lazy(on_cast, mod, fn ->
+      raise ArgumentError,
+            "with for relation #{relation.field} must specify a changeset function " <>
+              "for #{inspect(mod)}"
+    end)
+  end
 
   defp get_cast(_, mod, relation),
     do:
@@ -240,9 +248,7 @@ defmodule ArangoXEcto.Changeset do
     param_keys = Map.keys(params) |> Enum.map(&to_string/1) |> MapSet.new()
 
     Enum.find_value(mapper, fn {mod, fields} ->
-      map_set_fields = Enum.map(fields, &to_string/1) |> MapSet.new()
-
-      if MapSet.subset?(map_set_fields, param_keys) do
+      if Enum.any?(fields, &(to_string(&1) in param_keys)) do
         mod
       end
     end)

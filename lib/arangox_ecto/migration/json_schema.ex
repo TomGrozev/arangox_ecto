@@ -40,8 +40,8 @@ defmodule ArangoXEcto.Migration.JsonSchema do
               comment: "first_name column"
             },
             last_name: %{type: "string"},
-            gender: %{type: "integer"},
-            age: %{type: "integer"},
+            gender: %{type: "number"},
+            age: %{type: "number"},
             location: %{type: "map"},
             inserted_at: %{
               type: "string",
@@ -63,20 +63,27 @@ defmodule ArangoXEcto.Migration.JsonSchema do
   @type field ::
           :string
           | :integer
+          | :id
           | :number
           | :decimal
           | :float
           | :enum
           | :const
           | :date
+          | :time
+          | :time_usec
           | :datetime
           | :utc_datetime
           | :utc_datetime_usec
           | :naive_datetime
           | :naive_datetime_usec
           | :uuid
+          | :binary_id
+          | :binary
           | :boolean
+          | :any
           | :map
+          | {:map, field()}
           | {:array, field()}
 
   @type action :: :add | :modify | :remove | :rename
@@ -89,6 +96,10 @@ defmodule ArangoXEcto.Migration.JsonSchema do
   @available_levels [:none, :new, :moderate, :strict]
 
   @default_msg "The document does not match the schema. Please ensure the document matches the json schema."
+
+  # Decimals are dumped as strings (see ArangoXEcto.Adapter.dumpers/2), so the
+  # pattern accepts what Decimal.to_string/1 can emit, including scientific form.
+  @decimal_pattern "^-?(?:[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|Infinity|NaN)$"
 
   @doc """
   Generates an ArangoDB schema.
@@ -150,7 +161,7 @@ defmodule ArangoXEcto.Migration.JsonSchema do
       * `:comment` - A comment to add to the object, it has no functional application
       * `:null` - If the value can be null
 
-    * `:integer`, `:number`, `:decimal` or `:float` - represents a numeric value with the following options available
+    * `:integer`, `:number` or `:float` - represents a numeric value with the following options available
       * `:minimum` - Minimum value of the number
       * `:exclusive_minimum` - Minimum value of the number exclusive
       * `:maximum` - Maximum value of the number
@@ -158,6 +169,22 @@ defmodule ArangoXEcto.Migration.JsonSchema do
       * `:multiple_of` - A value the number must be a multiple of
       * `:comment` - A comment to add to the object, it has no functional application
       * `:null` - If the value can be null
+
+    * `:decimal` - represents a decimal value. Decimals are dumped as strings, so this is a string
+      constrained to a numeric pattern with the following options available
+      * `:comment` - A comment to add to the object, it has no functional application
+      * `:null` - If the value can be null
+
+    * `:id` - represents a numeric identifier
+      * Accepts the same parameters as `:integer`
+
+    * `:binary_id` or `:binary` - represents a string identifier
+      * Accepts the same parameters as `:string`
+
+    * `:time` or `:time_usec` - represents a time
+      * This essentially just calls `:string` with format=time. Accepts the same parameters as `:string`
+
+    * `:any` - represents a value of any type, no constraints are applied
 
     * `:enum` - a set of values
       * `:values` - A list of possible values
@@ -182,10 +209,14 @@ defmodule ArangoXEcto.Migration.JsonSchema do
 
     * `:boolean` - represents a boolean with the following options available
       * `:comment` - A comment to add to the object, it has no functional application
+      * `:null` - If the value can be null
 
     * `:map` - represents a map with the following options available
       * `:comment` - A comment to add to the object, it has no functional application
       * `:null` - If the value can be null
+
+    * `{:map, sub_type}` - represents a map whose values are of `sub_type`, which can be any type
+      * Accepts the same parameters as `:map`
 
     * `{:array, sub_type}` - represents an array with the specified `sub_type` which can be any type
       * `:min_items` - Minimum number of items in the array
@@ -212,7 +243,7 @@ defmodule ArangoXEcto.Migration.JsonSchema do
   def convert(commands, opts) do
     opts =
       Keyword.update(opts, :schema, %{}, fn schema ->
-        get_in(schema, ["rule", "properties"]) |> atom_keys()
+        (get_in(schema || %{}, ["rule", "properties"]) || %{}) |> atom_keys()
       end)
 
     command_to_schema({nil, commands, []}, opts)
@@ -232,20 +263,36 @@ defmodule ArangoXEcto.Migration.JsonSchema do
   end
 
   defp command_to_schema({_name, :enum, command_opts}, _opts) do
-    %{type: "string", enum: Keyword.fetch!(command_opts, :values)}
+    values = Keyword.fetch!(command_opts, :values)
+
+    values =
+      if Keyword.get(command_opts, :null, true) and nil not in values do
+        values ++ [nil]
+      else
+        values
+      end
+
+    %{enum: values}
     |> maybe_add_opt(command_opts, :"$comment", :comment)
-    |> apply_nullable(command_opts)
   end
 
   defp command_to_schema({_name, :const, command_opts}, _opts) do
-    %{type: "string", const: Keyword.fetch!(command_opts, :value)}
-    |> maybe_add_opt(command_opts, :"$comment", :comment)
-    |> apply_nullable(command_opts)
+    const = Keyword.fetch!(command_opts, :value)
+
+    object =
+      if Keyword.get(command_opts, :null, true) do
+        %{anyOf: [%{const: const}, %{type: "null"}]}
+      else
+        %{const: const}
+      end
+
+    maybe_add_opt(object, command_opts, :"$comment", :comment)
   end
 
   defp command_to_schema({_name, :boolean, command_opts}, _opts) do
     %{type: "boolean"}
     |> maybe_add_opt(command_opts, :"$comment", :comment)
+    |> apply_nullable(command_opts)
   end
 
   defp command_to_schema({_name, :map, command_opts}, _opts) do
@@ -254,7 +301,16 @@ defmodule ArangoXEcto.Migration.JsonSchema do
     |> apply_nullable(command_opts)
   end
 
-  defp command_to_schema({_name, {:array, type}, command_opts}, opts) do
+  defp command_to_schema({_name, {:map, type}, command_opts}, opts) do
+    %{type: "object", additionalProperties: command_to_schema({nil, type, []}, opts)}
+    |> maybe_add_opt(command_opts, :"$comment", :comment)
+    |> apply_nullable(command_opts)
+  end
+
+  defp command_to_schema({name, {:array, type}, command_opts}, opts) do
+    items_schema = get_in(Keyword.get(opts, :schema, %{}), [name, :items]) || %{}
+    opts = Keyword.put(opts, :schema, %{items: items_schema})
+
     sub_type = command_to_schema({:items, type, command_opts}, opts)
 
     %{type: "array", items: sub_type}
@@ -284,8 +340,30 @@ defmodule ArangoXEcto.Migration.JsonSchema do
     |> apply_nullable(command_opts)
   end
 
+  defp command_to_schema({name, :id, command_opts}, opts) do
+    command_to_schema({name, :integer, command_opts}, opts)
+  end
+
+  defp command_to_schema({name, type, command_opts}, opts) when type in [:binary_id, :binary] do
+    command_to_schema({name, :string, command_opts}, opts)
+  end
+
+  defp command_to_schema({name, time, command_opts}, opts) when time in [:time, :time_usec] do
+    command_to_schema({name, :string, Keyword.put(command_opts, :format, "time")}, opts)
+  end
+
+  defp command_to_schema({_name, :any, _command_opts}, _opts), do: %{}
+
+  defp command_to_schema({_name, :decimal, command_opts}, _opts) do
+    %{type: "string", pattern: @decimal_pattern}
+    |> maybe_add_opt(command_opts, :"$comment", :comment)
+    |> apply_nullable(command_opts)
+  end
+
+  # ArangoDB rejects AQL doubles for the "integer" type (for example `inc`
+  # results), so every Ecto numeric primitive is validated as a number.
   defp command_to_schema({_name, numeric, command_opts}, _opts)
-       when numeric in [:integer, :number, :decimal, :float] do
+       when numeric in [:integer, :number, :float] do
     %{type: "number"}
     |> maybe_add_opt(command_opts, :minimum)
     |> maybe_add_opt(command_opts, :exclusiveMinimum, :exclusive_minimum)
@@ -335,6 +413,10 @@ defmodule ArangoXEcto.Migration.JsonSchema do
     Map.put(acc, name, command_to_schema({name, type, command_opts}, opts))
   end
 
+  defp process_subcommand({:add_if_not_exists, name, type, command_opts}, opts, acc) do
+    Map.put_new_lazy(acc, name, fn -> command_to_schema({name, type, command_opts}, opts) end)
+  end
+
   defp process_subcommand({:modify, name, type, command_opts}, opts, acc) do
     Map.replace(acc, name, command_to_schema({name, type, command_opts}, opts))
   end
@@ -344,6 +426,10 @@ defmodule ArangoXEcto.Migration.JsonSchema do
   end
 
   defp process_subcommand({:remove, name, _type, _command_opts}, _opts, acc) do
+    Map.delete(acc, name)
+  end
+
+  defp process_subcommand({:remove_if_exists, name, _type, _command_opts}, _opts, acc) do
     Map.delete(acc, name)
   end
 
@@ -357,24 +443,29 @@ defmodule ArangoXEcto.Migration.JsonSchema do
   defp maybe_add_opt(object, opts, target, key \\ nil) do
     key = if is_nil(key), do: target, else: key
 
-    if val = Keyword.get(opts, key) do
-      validate_opt!(key, val)
+    case Keyword.fetch(opts, key) do
+      {:ok, nil} ->
+        object
 
-      Map.put(object, target, val)
-    else
-      object
+      {:ok, val} ->
+        validate_opt!(key, val)
+        Map.put(object, target, val)
+
+      :error ->
+        object
     end
   end
 
-  @non_neg_fields [
+  @non_negative_integer_fields [
     :min_properties,
     :max_properties,
     :min_length,
     :max_length,
-    :multiple_of
+    :min_items,
+    :max_items
   ]
 
-  @integer_fields [
+  @number_fields [
     :minimum,
     :maximum,
     :exclusive_minimum,
@@ -392,14 +483,18 @@ defmodule ArangoXEcto.Migration.JsonSchema do
 
   defp validate_opt!(:required, value) when is_list(value), do: Enum.all?(value, &is_binary/1)
 
-  defp validate_opt!(prop_nums, value)
-       when prop_nums in @non_neg_fields and
-              is_integer(value) and value > 0,
+  defp validate_opt!(field, value)
+       when field in @non_negative_integer_fields and is_integer(value) and value >= 0,
        do: true
 
-  defp validate_opt!(prop_nums, value)
-       when prop_nums in @integer_fields and
-              is_integer(value),
+  defp validate_opt!(:multiple_of, value) when is_number(value) and value > 0, do: true
+
+  defp validate_opt!(field, value) when field in @number_fields and is_number(value), do: true
+
+  defp validate_opt!(:unique_items, value) when is_boolean(value), do: true
+
+  defp validate_opt!(field, value)
+       when field in [:content_encoding, :content_media_type] and is_binary(value),
        do: true
 
   defp validate_opt!(key, _), do: raise(ArgumentError, "invalid option type given for #{key} key")

@@ -1,3 +1,21 @@
+defmodule ArangoXEctoTest.Integration.RelationshipTest.DeletableUser do
+  use ArangoXEcto.Schema
+
+  schema "users" do
+    field(:first_name, :string)
+
+    outgoing(
+      :deletable_content,
+      %{
+        ArangoXEcto.Integration.Post => [:title],
+        ArangoXEcto.Integration.Comment => [:text]
+      },
+      edge: ArangoXEcto.Integration.UserContent,
+      on_delete: :delete_all
+    )
+  end
+end
+
 defmodule ArangoXEctoTest.Integration.RelationshipTest do
   use ArangoXEcto.Integration.Case,
     write: ["users", "posts", "comments", "posts_users", "user_content"]
@@ -56,6 +74,54 @@ defmodule ArangoXEctoTest.Integration.RelationshipTest do
       assert Enum.empty?(TestRepo.all(User))
       assert Enum.empty?(TestRepo.all(Post))
       assert Enum.empty?(TestRepo.all(UserPosts))
+    end
+
+    test "delete all only removes connected documents" do
+      user = TestRepo.insert!(%ArangoXEctoTest.Integration.RelationshipTest.DeletableUser{})
+      post = %Post{id: "samekey", title: "abc"} |> TestRepo.insert!()
+      %Comment{} = TestRepo.insert!(%Comment{id: "samekey", text: "unconnected"})
+
+      ArangoXEcto.create_edge(TestRepo, user, post, edge: UserContent)
+
+      TestRepo.delete!(user)
+
+      refute TestRepo.get(Post, "samekey")
+      assert %Comment{id: "samekey"} = TestRepo.get(Comment, "samekey")
+    end
+
+    test "cast inbound graph connection and preload it" do
+      user_changeset = fn struct, map ->
+        Ecto.Changeset.cast(struct, map, [:first_name, :last_name])
+      end
+
+      %Post{id: post_key, __id__: post_id, users_two: [%User{__id__: user_id}]} =
+        %Post{title: "abc"}
+        |> Ecto.Changeset.cast(%{users_two: [%{first_name: "John", last_name: "Smith"}]}, [])
+        |> ArangoXEcto.Changeset.cast_graph(:users_two, with: user_changeset)
+        |> TestRepo.insert!()
+
+      assert [%UserPosts{_from: ^user_id, _to: ^post_id}] = TestRepo.all(UserPosts)
+
+      assert %Post{__id__: ^post_id, users_two: [%User{__id__: ^user_id}]} =
+               TestRepo.get(Post, post_key) |> ArangoXEcto.preload(TestRepo, :users_two)
+    end
+
+    test "where filter is applied on preload" do
+      public = %Post{title: "public"} |> TestRepo.insert!()
+      private = %Post{title: "private"} |> TestRepo.insert!()
+
+      %User{id: user_key} =
+        Ecto.Changeset.cast(
+          %User{},
+          %{first_name: "John", last_name: "Smith"},
+          [:first_name, :last_name]
+        )
+        |> ArangoXEcto.Changeset.put_graph(:filtered_posts, [public, private])
+        |> TestRepo.insert!()
+
+      assert %User{filtered_posts: [%Post{title: "public"}]} =
+               TestRepo.get(User, user_key)
+               |> ArangoXEcto.preload(TestRepo, :filtered_posts)
     end
 
     test "preload on graph connection" do
@@ -629,6 +695,45 @@ defmodule ArangoXEctoTest.Integration.RelationshipTest do
              } =
                Ecto.Changeset.cast(user, %{my_posts: [%{title: "some other title"}]}, [])
                |> ArangoXEcto.Changeset.cast_graph(:my_posts)
+    end
+
+    test "cast graph update uses the struct module when the identifying field is absent" do
+      post_changeset = fn struct, map ->
+        Ecto.Changeset.cast(struct, map, [:title])
+      end
+
+      # `:text` identifies a Comment, `:extra` is not part of the mapping.
+      comment_changeset = fn struct, map ->
+        Ecto.Changeset.cast(struct, map, [:text, :extra])
+      end
+
+      user =
+        Ecto.Changeset.cast(
+          %User{},
+          %{
+            first_name: "John",
+            last_name: "Smith",
+            my_content: [%{text: "some text", extra: "old"}]
+          },
+          [:first_name, :last_name]
+        )
+        |> ArangoXEcto.Changeset.cast_graph(:my_content,
+          with: %{Post => post_changeset, Comment => comment_changeset}
+        )
+        |> TestRepo.insert!()
+
+      [%Comment{} = comment] = user.my_content
+
+      changeset =
+        Ecto.Changeset.cast(user, %{my_content: [%{id: comment.id, extra: "new"}]}, [])
+        |> ArangoXEcto.Changeset.cast_graph(:my_content,
+          with: %{Post => post_changeset, Comment => comment_changeset}
+        )
+
+      assert changeset.valid?
+
+      assert [%{action: :update, changes: %{extra: "new"}}] =
+               Ecto.Changeset.get_change(changeset, :my_content)
     end
   end
 

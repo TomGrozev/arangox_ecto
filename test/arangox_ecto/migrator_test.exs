@@ -214,6 +214,13 @@ defmodule ArangoXEcto.MigratorTest do
     def change, do: flush()
   end
 
+  defmodule UpOnlyMigration do
+    @moduledoc false
+    use ArangoXEcto.Migration
+
+    def up, do: flush()
+  end
+
   @moduletag migrated_versions: [{1, nil}, {2, nil}, {3, nil}]
 
   setup context do
@@ -283,6 +290,19 @@ defmodule ArangoXEcto.MigratorTest do
     assert_raise(RuntimeError, message, fn ->
       down(TestRepo, num, EmptyChangeMigration, log: false)
     end)
+  end
+
+  test "rollback without a down or change callback keeps the version" do
+    version = System.unique_integer([:positive])
+
+    assert :ok == up(TestRepo, version, UpOnlyMigration, log: false)
+    assert {version, nil} in MigrationsAgent.get()
+
+    assert_raise Ecto.MigrationError, ~r/does not implement a `down\/0` or `change\/0`/, fn ->
+      down(TestRepo, version, UpOnlyMigration, log: false)
+    end
+
+    assert {version, nil} in MigrationsAgent.get()
   end
 
   test "migrator prefix" do

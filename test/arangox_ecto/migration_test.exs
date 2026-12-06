@@ -8,6 +8,25 @@ defmodule ArangoXEcto.MigrationTest do
   alias ArangoXEcto.TestRepo
   alias ArangoXEcto.View.Link
 
+  defmodule PipelineAnalyzers do
+    use ArangoXEcto.Analyzer
+
+    pipeline :ordered, [:frequency] do
+      norm(:first, [], %{locale: "en"})
+      text(:second, [], %{locale: "en"})
+    end
+
+    build()
+  end
+
+  defmodule FailingAdapter do
+    def execute_ddl(_repo, _command, _opts), do: {:ok, [{:error, "ddl failed", []}]}
+  end
+
+  defmodule FailingRepo do
+    def __adapter__, do: FailingAdapter
+  end
+
   setup meta do
     config = Application.get_env(:arangox_ecto, TestRepo, [])
     Application.put_env(:arangox_ecto, TestRepo, Keyword.merge(config, meta[:repo_config] || []))
@@ -398,6 +417,133 @@ defmodule ArangoXEcto.MigrationTest do
     assert_raise ArgumentError, ~r"invalid migration type: Ecto.DateTime", fn ->
       add(:hello, Ecto.DateTime)
     end
+  end
+
+  test "generates view definitions in declaration order" do
+    definition =
+      ArangoXEcto.Migrator.generate_view_definition(view(:user_search), [
+        {:add_sort, :created_at, :desc},
+        {:add_sort, :first_name, :asc},
+        {:add_store, [:email], :lz4},
+        {:add_store, [:first_name], :none}
+      ])
+
+    assert definition.primarySort == [
+             %{field: :created_at, direction: :desc},
+             %{field: :first_name, direction: :asc}
+           ]
+
+    assert definition.storedValues == [
+             %{fields: [:email], compression: :lz4},
+             %{fields: [:first_name], compression: :none}
+           ]
+  end
+
+  test "removes links from view definitions" do
+    link = %Link{includeAllFields: true}
+
+    definition =
+      ArangoXEcto.Migrator.generate_view_definition(view(:user_search), [
+        {:add_link, "users", link},
+        {:remove_link, "users"}
+      ])
+
+    assert definition.links == %{"users" => nil}
+
+    definition =
+      ArangoXEcto.Migrator.generate_view_definition(view(:user_search), [
+        {:remove_link, "users", link}
+      ])
+
+    assert definition.links == %{"users" => nil}
+  end
+
+  test "keeps pipeline analyzers in declaration order" do
+    assert [
+             %Analyzer{
+               type: :pipeline,
+               properties: %{
+                 pipeline: [
+                   %Analyzer{name: "first", type: :norm},
+                   %Analyzer{name: "second", type: :text}
+                 ]
+               }
+             }
+           ] = PipelineAnalyzers.__analyzers__()
+  end
+
+  test "converts a nested minhash analyzer to a plain definition" do
+    nested = analyzer(:nested, :norm, [], %{locale: "en"})
+    minhash = analyzer(:mh, :minhash, [], %{numHashes: 4, analyzer: nested})
+
+    definition = Analyzer.definition(minhash)
+
+    assert definition.properties.analyzer == %{type: :norm, properties: %{locale: "en"}}
+    assert definition.properties.numHashes == 4
+  end
+
+  test "accepts string storeValues in links" do
+    assert Link.valid?(%Link{storeValues: "id"})
+    assert Link.valid?(%Link{storeValues: "none"})
+    refute Link.valid?(%Link{storeValues: true})
+  end
+
+  test "passes through ArangoDB 3.12 index options" do
+    index =
+      index(:pts, [:x, :y],
+        type: :mdi,
+        fieldValueTypes: "double",
+        estimates: false,
+        cacheEnabled: true,
+        storedValues: [:x],
+        inBackground: true,
+        legacyPolygons: true,
+        prefixFields: [:x],
+        analyzer: :text_en,
+        features: [:frequency],
+        includeAllFields: true,
+        primarySort: [%{field: "x", direction: "asc"}]
+      )
+
+    assert %Index{
+             type: :mdi,
+             fieldValueTypes: "double",
+             estimates: false,
+             cacheEnabled: true,
+             storedValues: [:x],
+             inBackground: true,
+             legacyPolygons: true,
+             prefixFields: [:x],
+             analyzer: :text_en,
+             features: [:frequency],
+             includeAllFields: true,
+             primarySort: [%{field: "x", direction: "asc"}]
+           } = index
+  end
+
+  test "defaults indexes to persistent" do
+    assert index(:users, [:name]).type == :persistent
+  end
+
+  test "creates the migrations collection in the prefix database" do
+    SchemaMigration.ensure_schema_migrations_collection!(
+      TestRepo,
+      TestRepo.config(),
+      prefix: "tenant"
+    )
+
+    assert {:create_if_not_exists, %Collection{prefix: "tenant"}, _} = last_command()
+  end
+
+  test "raises when a ddl command fails" do
+    log = %{level: false, log_migrations: false}
+    args = {self(), FailingRepo, [], __MODULE__, :forward, :up, log}
+
+    {:ok, runner} = Runner.start_link(args)
+    Runner.metadata(runner, [])
+    Runner.execute("RETURN 1")
+
+    assert_raise Ecto.MigrationError, "ddl failed", fn -> Runner.flush() end
   end
 
   test "flush clears out commands", %{runner: runner} do
@@ -1085,6 +1231,13 @@ defmodule ArangoXEcto.MigrationTest do
       end
     end
 
+    test "creates an analyzer if not exists" do
+      create_if_not_exists analyzer(:a, :identity, [:norm])
+      flush()
+
+      assert {:drop_if_exists, %Analyzer{name: "a"}} = last_command()
+    end
+
     test "removing a field (remove/3 called)" do
       alter collection(:users) do
         remove :first_name, :string, []
@@ -1174,4 +1327,32 @@ defmodule ArangoXEcto.MigrationTest do
   end
 
   defp last_command, do: Process.get(:last_command)
+end
+
+defmodule ArangoXEcto.MigrationSchemaTest do
+  use ArangoXEcto.Integration.Case, sandbox: false
+
+  @moduletag :integration
+
+  alias ArangoXEcto.Integration.TestRepo
+
+  test "preserves the collection :schema option when creating a collection" do
+    name = "schema_option_#{System.unique_integer([:positive])}"
+    schema = %{rule: %{type: "object"}, level: :moderate, message: "custom message"}
+    collection = ArangoXEcto.Migration.collection(name, schema: schema)
+    meta = Ecto.Adapter.lookup_meta(TestRepo)
+
+    try do
+      assert {:info, _, _} =
+               ArangoXEcto.Migrator.execute_command(meta, {:create, collection, []}, log: false)
+
+      assert {:ok, %Arangox.Response{body: body}} =
+               ArangoXEcto.api_query(TestRepo, :get, "/_api/collection/#{name}/properties")
+
+      assert body["schema"]["level"] == "moderate"
+      assert body["schema"]["message"] == "custom message"
+    after
+      ArangoXEcto.Migrator.execute_command(meta, {:drop_if_exists, collection}, [])
+    end
+  end
 end

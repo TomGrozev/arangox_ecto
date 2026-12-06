@@ -1,6 +1,24 @@
+defmodule ArangoXEcto.Integration.Edges.CustomEdge do
+  use ArangoXEcto.Edge,
+    from: ArangoXEcto.Integration.User,
+    to: ArangoXEcto.Integration.Post
+
+  schema "custom_edge" do
+    edge_fields()
+    field :label, :string
+  end
+end
+
 defmodule ArangoXEctoTest do
   use ArangoXEcto.Integration.Case,
-    write: ["users", "posts", "posts_users", "posts_users_options", "user_user"]
+    write: [
+      "users",
+      "posts",
+      "post_user",
+      "posts_users",
+      "posts_users_options",
+      "user_user"
+    ]
 
   alias ArangoXEcto.Integration.{
     Class,
@@ -14,8 +32,26 @@ defmodule ArangoXEctoTest do
   }
 
   alias ArangoXEcto.Integration.{DynamicRepo, TestRepo}
+  alias ArangoXEcto.Integration.Edges.CustomEdge
 
   import Ecto.Query
+
+  defmodule SingleExpressionSchema do
+    use ArangoXEcto.Schema
+
+    schema "single_expression_schemas" do
+      field :name, :string
+    end
+  end
+
+  defmodule InvalidAnalyzers do
+    use ArangoXEcto.Analyzer
+
+    identity(:arangox_ecto_coreapi_good, [])
+    ngram(:arangox_ecto_coreapi_bad, [], %{min: 5, max: 3})
+
+    build()
+  end
 
   describe "aql_query/4 and aql_query!/4" do
     @describetag :integration
@@ -97,7 +133,7 @@ defmodule ArangoXEctoTest do
       INSERT {first_name: @fname} into @@collection_name
       """
 
-      assert {:ok, {0, []}} =
+      assert {:ok, {1, []}} =
                ArangoXEcto.aql_query(
                  TestRepo,
                  query,
@@ -107,6 +143,44 @@ defmodule ArangoXEctoTest do
                  ],
                  write: [collection_name]
                )
+    end
+
+    test "read query mentioning update is counted as a read" do
+      %User{first_name: "John", last_name: "Smith"} |> TestRepo.insert!()
+
+      query = """
+      LET last_update = "update x"
+      FOR var IN users
+      FILTER var.first_name == "John"
+      RETURN [var.first_name, last_update]
+      """
+
+      assert {:ok, {1, [["John", "update x"]]}} = ArangoXEcto.aql_query(TestRepo, query)
+    end
+
+    test "accepts vars as a map" do
+      fname = "John"
+      %User{first_name: fname, last_name: "Smith"} |> TestRepo.insert!()
+
+      query = """
+      FOR var IN users
+      FILTER var.first_name == @fname
+      RETURN var.first_name
+      """
+
+      assert {:ok, {1, [^fname]}} = ArangoXEcto.aql_query(TestRepo, query, %{fname: fname})
+    end
+
+    test "inlines an Ecto query with its params under unique bind names" do
+      fname = "John"
+      %User{first_name: fname, last_name: "Smith"} |> TestRepo.insert!()
+
+      inline = from(u in User, where: u.first_name == ^fname, select: u.first_name)
+
+      query = "LET names = (@user) RETURN [names, @user_id]"
+
+      assert {:ok, {1, [[[[^fname]], ^fname]]}} =
+               ArangoXEcto.aql_query(TestRepo, query, user: inline, user_id: fname)
     end
   end
 
@@ -370,18 +444,18 @@ defmodule ArangoXEctoTest do
                 "properties" => %{
                   "accent" => false,
                   "case" => "lower",
-                  "locale" => "en",
-                  "stemming" => true
+                  "locale" => "en"
                 },
-                "type" => "text"
+                "type" => "norm"
               },
               %{
                 "properties" => %{
                   "accent" => false,
                   "case" => "lower",
-                  "locale" => "en"
+                  "locale" => "en",
+                  "stemming" => true
                 },
-                "type" => "norm"
+                "type" => "text"
               }
             ]
           },
@@ -428,6 +502,11 @@ defmodule ArangoXEctoTest do
       assert_raise RuntimeError, ~r/This function cannot be called in static mode/, fn ->
         ArangoXEcto.create_analyzers(TestRepo, ArangoXEcto.Integration.Analyzers)
       end
+    end
+
+    test "returns created analyzers and failures" do
+      assert {:error, ["arangox_ecto_coreapi_good"], [{"arangox_ecto_coreapi_bad", _reason}]} =
+               ArangoXEcto.create_analyzers(DynamicRepo, ArangoXEctoTest.InvalidAnalyzers)
     end
   end
 
@@ -671,6 +750,26 @@ defmodule ArangoXEctoTest do
     test "using custom collection name" do
       assert ArangoXEcto.edge_module(User, Post, collection_name: "member_blogs") ==
                ArangoXEcto.Integration.Edges.MemberBlogs
+    end
+
+    test "does not redefine an existing edge module" do
+      assert ArangoXEcto.edge_module(User, Post, collection_name: "custom_edge") ==
+               CustomEdge
+
+      assert CustomEdge.__schema__(:source) == "custom_edge"
+      assert :label in CustomEdge.__schema__(:fields)
+    end
+  end
+
+  describe "preload/4" do
+    test "returns nil when given nil" do
+      assert is_nil(ArangoXEcto.preload(nil, TestRepo, []))
+    end
+  end
+
+  describe "schema/2" do
+    test "adds __id__ to a single expression schema block" do
+      assert :__id__ in ArangoXEctoTest.SingleExpressionSchema.__schema__(:fields)
     end
   end
 

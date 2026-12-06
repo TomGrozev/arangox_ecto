@@ -38,6 +38,20 @@ defmodule ArangoXEctoTest.Types.GeojsonTest do
                GeoJSON.cast(location)
     end
 
+    test "it does not add a crs member" do
+      location = %Geo.Point{coordinates: {100.0, 0.0}}
+
+      assert {:ok, encoded} = GeoJSON.cast(location)
+      refute Map.has_key?(encoded, "crs")
+    end
+
+    test "it keeps a crs member the user set" do
+      location = %Geo.Point{coordinates: {100.0, 0.0}, srid: 4326}
+
+      assert {:ok, encoded} = GeoJSON.cast(location)
+      assert Map.has_key?(encoded, "crs")
+    end
+
     test "it can convert a string coords" do
       location = %{
         "coordinates" => ["100.0", "1.0"],
@@ -103,7 +117,7 @@ defmodule ArangoXEctoTest.Types.GeojsonTest do
 
   describe "load/1" do
     test "it can load a point" do
-      location = %Geo.Point{coordinates: {100.0, 0.0}, srid: 4326}
+      location = %Geo.Point{coordinates: {100.0, 0.0}, srid: nil}
 
       assert {:ok, ^location} = GeoJSON.load(%{"type" => "Point", "coordinates" => [100.0, 0.0]})
     end
@@ -111,7 +125,7 @@ defmodule ArangoXEctoTest.Types.GeojsonTest do
     test "it can load a polygon" do
       polygon = %Geo.Polygon{
         coordinates: [[{100.0, 0.0}, {99.0, 0.0}, {98.0, 1.0}]],
-        srid: 4326
+        srid: nil
       }
 
       assert {:ok, ^polygon} =
@@ -123,6 +137,11 @@ defmodule ArangoXEctoTest.Types.GeojsonTest do
 
     test "fails on non map loading" do
       assert :error = GeoJSON.load("POINT(100.0,0.0)")
+    end
+
+    test "does not add a crs member when loading" do
+      assert {:ok, %Geo.Point{srid: nil}} =
+               GeoJSON.load(%{"type" => "Point", "coordinates" => [100.0, 0.0]})
     end
 
     test "fails with message on map type" do

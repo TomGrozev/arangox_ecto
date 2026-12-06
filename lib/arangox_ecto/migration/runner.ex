@@ -411,7 +411,7 @@ defmodule ArangoXEcto.Migration.Runner do
   end
 
   defp view_reverse([{:remove_store, fields, compression} | t], acc) do
-    view_reverse(t, [{:add_sort, fields, compression} | acc])
+    view_reverse(t, [{:add_store, fields, compression} | acc])
   end
 
   defp view_reverse([{:modify_sort, field, direction, [from: from_direction]} | t], acc) do
@@ -479,8 +479,13 @@ defmodule ArangoXEcto.Migration.Runner do
         log: if(level, do: log_migrations, else: false)
       )
 
-    Enum.each(logs, fn {res_level, message, metadata} ->
-      log_result(res_level, level, message, metadata)
+    Enum.each(logs, fn
+      {:error, message, metadata} ->
+        log_result(:error, level, message, metadata)
+        raise Ecto.MigrationError, to_string(message)
+
+      {res_level, message, metadata} ->
+        log_result(res_level, level, message, metadata)
     end)
 
     :ok

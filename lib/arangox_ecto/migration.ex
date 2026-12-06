@@ -661,16 +661,19 @@ defmodule ArangoXEcto.Migration do
 
     @doc false
     def definition(analyzer) do
-      case Map.get(analyzer.properties, :pipeline) do
-        nil ->
-          analyzer
+      properties =
+        Map.new(analyzer.properties, fn
+          {:pipeline, analyzers} ->
+            {:pipeline, Enum.map(analyzers, &Map.from_struct/1)}
 
-        pipeline ->
-          Map.update!(analyzer, :properties, fn props ->
-            Map.put(props, :pipeline, Enum.map(pipeline, &Map.from_struct/1))
-          end)
-      end
-      |> Map.from_struct()
+          {:analyzer, nested} ->
+            {:analyzer, Map.take(Map.from_struct(nested), [:type, :properties])}
+
+          property ->
+            property
+        end)
+
+      Map.put(Map.from_struct(analyzer), :properties, properties)
     end
   end
 
@@ -697,7 +700,18 @@ defmodule ArangoXEcto.Migration do
       :expireAfter,
       :prefix,
       :name,
-      type: :hash
+      :estimates,
+      :cacheEnabled,
+      :storedValues,
+      :inBackground,
+      :legacyPolygons,
+      :fieldValueTypes,
+      :prefixFields,
+      :analyzer,
+      :features,
+      :includeAllFields,
+      :primarySort,
+      type: :persistent
     ]
 
     @type t :: %__MODULE__{
@@ -711,7 +725,18 @@ defmodule ArangoXEcto.Migration do
             expireAfter: integer() | nil,
             prefix: String.t() | nil,
             name: String.t(),
-            type: :hash
+            estimates: boolean() | nil,
+            cacheEnabled: boolean() | nil,
+            storedValues: [atom()] | nil,
+            inBackground: boolean() | nil,
+            legacyPolygons: boolean() | nil,
+            fieldValueTypes: String.t() | nil,
+            prefixFields: [atom()] | nil,
+            analyzer: atom() | String.t() | nil,
+            features: [atom()] | nil,
+            includeAllFields: boolean() | nil,
+            primarySort: list() | nil,
+            type: atom()
           }
 
     @type index_option ::
@@ -724,6 +749,17 @@ defmodule ArangoXEcto.Migration do
             | {:geoJson, boolean}
             | {:expireAfter, integer}
             | {:name, atom}
+            | {:estimates, boolean}
+            | {:cacheEnabled, boolean}
+            | {:storedValues, [atom()]}
+            | {:inBackground, boolean}
+            | {:legacyPolygons, boolean}
+            | {:fieldValueTypes, String.t()}
+            | {:prefixFields, [atom()]}
+            | {:analyzer, atom() | String.t()}
+            | {:features, [atom()]}
+            | {:includeAllFields, boolean}
+            | {:primarySort, list()}
 
     @doc """
     Creates a new Index struct
@@ -1062,7 +1098,7 @@ defmodule ArangoXEcto.Migration do
   end
 
   def create_if_not_exists(%Analyzer{} = analyzer) do
-    Runner.execute({:create, __prefix__(analyzer)})
+    Runner.execute({:create_if_not_exists, __prefix__(analyzer)})
     analyzer
   end
 
@@ -1180,7 +1216,7 @@ defmodule ArangoXEcto.Migration do
   @doc """
   Creates an index struct that can be passed to an action function.
 
-  Default index type is a hash. To change this pass the `:type` option in options.
+  Default index type is persistent. To change this pass the `:type` option in options.
 
   This will generate a name for the index if not provided. This allows for the dropping
   of the index.

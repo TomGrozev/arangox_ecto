@@ -1,12 +1,30 @@
+defmodule ArangoXEcto.Integration.RepoTest.LockCounter do
+  use ArangoXEcto.Schema
+
+  schema "lock_counters" do
+    field(:count, :integer, default: 0)
+  end
+end
+
+defmodule ArangoXEcto.Integration.RepoTest.Usec do
+  use ArangoXEcto.Schema
+
+  schema "usecs" do
+    field(:naive_datetime_usec, :naive_datetime_usec)
+    field(:utc_datetime_usec, :utc_datetime_usec)
+  end
+end
+
 defmodule ArangoXEcto.Integration.RepoTest do
   use ArangoXEcto.Integration.Case,
-    write: ["users", "posts", "comments"]
+    write: ["users", "posts", "comments", "lock_counters", "usecs"]
 
   import Ecto.Query
   import ExUnit.CaptureLog
 
   alias ArangoXEcto.Integration.{Comment, Post, User}
   alias ArangoXEcto.Integration.{DynamicRepo, TestRepo}
+  alias ArangoXEcto.Integration.RepoTest.{LockCounter, Usec}
 
   test "if the repo is already started" do
     assert {:error, {:already_started, _}} = TestRepo.start_link()
@@ -25,6 +43,17 @@ defmodule ArangoXEcto.Integration.RepoTest do
 
     test "custom type is loaded and dumped correctly" do
       assert {:ok, %User{gender: :other}} = TestRepo.insert(%User{gender: :other})
+    end
+
+    test "microsecond timestamps round trip" do
+      naive = ~N[2021-01-01 01:20:30.123456]
+      utc = DateTime.from_naive!(~N[2021-01-01 01:20:30.123456], "Etc/UTC")
+
+      assert {:ok, %Usec{} = usec} =
+               TestRepo.insert(%Usec{naive_datetime_usec: naive, utc_datetime_usec: utc})
+
+      assert %Usec{naive_datetime_usec: ^naive, utc_datetime_usec: ^utc} =
+               TestRepo.get(Usec, usec.id)
     end
   end
 
@@ -290,6 +319,23 @@ defmodule ArangoXEcto.Integration.RepoTest do
       end
     end
 
+    test "raises stale error when the optimistic lock filter does not match" do
+      counter = TestRepo.insert!(%LockCounter{count: 0})
+      stale = TestRepo.get!(LockCounter, counter.id)
+
+      counter
+      |> Ecto.Changeset.change()
+      |> Ecto.Changeset.optimistic_lock(:count)
+      |> TestRepo.update!(force: true)
+
+      assert_raise Ecto.StaleEntryError, fn ->
+        stale
+        |> Ecto.Changeset.change()
+        |> Ecto.Changeset.optimistic_lock(:count)
+        |> TestRepo.update!(force: true)
+      end
+    end
+
     test "can update when there is non _key index" do
       %Comment{id: "333", text: "alpha", extra: "beta"} |> TestRepo.insert!()
 
@@ -548,6 +594,21 @@ defmodule ArangoXEcto.Integration.RepoTest do
                TestRepo.all(Post |> order_by(:title))
     end
 
+    test "insert_all with placeholders" do
+      assert {2, nil} =
+               TestRepo.insert_all(
+                 Post,
+                 [
+                   [title: {:placeholder, :title}, visits: {:placeholder, :visits}],
+                   [title: {:placeholder, :title}, visits: {:placeholder, :visits}]
+                 ],
+                 placeholders: %{title: "abc", visits: 1}
+               )
+
+      assert [%Post{title: "abc", visits: 1}, %Post{title: "abc", visits: 1}] =
+               TestRepo.all(Post)
+    end
+
     test "on_conflict insert_all" do
       assert {2, nil} =
                TestRepo.insert_all(Post, [[id: "123", title: "abc"], [id: "123", title: "abc"]],
@@ -712,6 +773,17 @@ defmodule ArangoXEcto.Integration.RepoTest do
 
         assert [] = TestRepo.all(Post)
       end)
+    end
+
+    test "stream with a pinned value" do
+      assert %Post{} = TestRepo.insert!(%Post{title: "pinned post"})
+
+      stream = TestRepo.stream(from(p in Post, where: p.title == ^"pinned post", select: p.title))
+
+      assert {:ok, ["pinned post"]} =
+               TestRepo.transaction(fn ->
+                 Enum.to_list(stream)
+               end)
     end
 
     test "stream" do

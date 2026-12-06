@@ -73,6 +73,13 @@ defmodule ArangoXEcto.Schema do
   end
 
   defmacro schema(source, do: block) do
+    block =
+      {:__block__, [],
+       [
+         {:field, [], [:__id__, :binary_id, [source: :_id, read_after_writes: true]]}
+         | List.wrap(block)
+       ]}
+
     quote do
       Ecto.Schema.schema(unquote(source), do: unquote(block))
     end

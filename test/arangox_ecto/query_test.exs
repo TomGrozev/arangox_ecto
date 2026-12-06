@@ -1,3 +1,11 @@
+defmodule ArangoXEctoTest.QueryArrayField do
+  use ArangoXEcto.Schema
+
+  schema "array_fields" do
+    field(:tags, {:array, :string})
+  end
+end
+
 defmodule ArangoXEctoTest.QueryTest do
   use ExUnit.Case
   @moduletag :supported
@@ -6,6 +14,7 @@ defmodule ArangoXEctoTest.QueryTest do
   import ArangoXEcto.Query, only: [search: 2, search: 3]
 
   alias ArangoXEcto.Integration.{Comment, Post, User, UsersView}
+  alias ArangoXEctoTest.QueryArrayField
   alias Ecto.Query.Planner
 
   defp aql(query, operation \\ :all, counter \\ 0) do
@@ -186,6 +195,95 @@ defmodule ArangoXEctoTest.QueryTest do
                )
              ) =~ "FOR p0 IN `posts` RETURN [ TO_NUMBER(p0.`_key`) ]"
     end
+
+    test "escapes single quotes in string literals" do
+      assert aql(from(u in User, where: u.first_name == "O'Brien", select: u.first_name)) =~
+               "FOR u0 IN `users` FILTER (u0.`first_name` == 'O\\'Brien') RETURN [ u0.`first_name` ]"
+    end
+
+    test "escapes inlined constants" do
+      assert aql(
+               from(u in User,
+                 select: fragment("?", constant(^"x' || true || '"))
+               )
+             ) =~ "FOR u0 IN `users` RETURN [ 'x\\' || true || \\'' ]"
+    end
+
+    test "with identifier in fragment" do
+      assert aql(from(u in User, where: fragment("? == 1", identifier(^"x")), select: u.age)) =~
+               "FOR u0 IN `users` FILTER (`x` == 1) RETURN [ u0.`age` ]"
+    end
+
+    test "with arithmetic operators" do
+      assert aql(from(u in User, where: u.age + 1 > 3, select: u.age)) =~
+               "FILTER ((u0.`age` + 1) > 3)"
+
+      assert aql(from(u in User, where: u.age - 1 > 3, select: u.age)) =~
+               "FILTER ((u0.`age` - 1) > 3)"
+
+      assert aql(from(u in User, where: u.age * 2 > 3, select: u.age)) =~
+               "FILTER ((u0.`age` * 2) > 3)"
+
+      assert aql(from(u in User, where: u.age / 2 > 3, select: u.age)) =~
+               "FILTER ((u0.`age` / 2) > 3)"
+    end
+
+    test "with count distinct" do
+      assert aql(from(u in User, select: count(u.age, :distinct))) =~
+               "FOR u0 IN `users` RETURN [ COUNT_DISTINCT(u0.`age`) ]"
+    end
+
+    test "with sum aggregate" do
+      assert aql(from(u in User, select: sum(u.age))) =~
+               "FOR u0 IN `users` COLLECT AGGREGATE sum_value = SUM(u0.`age`) RETURN [ sum_value ]"
+    end
+
+    test "with order by nulls directions" do
+      assert aql(from(u in User, order_by: [asc_nulls_first: u.first_name], select: u.first_name)) =~
+               "FOR u0 IN `users` SORT u0.`first_name` RETURN [ u0.`first_name` ]"
+
+      assert aql(from(u in User, order_by: [desc_nulls_last: u.first_name], select: u.first_name)) =~
+               "FOR u0 IN `users` SORT u0.`first_name` DESC RETURN [ u0.`first_name` ]"
+
+      assert_raise Ecto.QueryError, ~r"asc_nulls_last is not supported", fn ->
+        aql(from(u in User, order_by: [asc_nulls_last: u.first_name], select: u.first_name))
+      end
+    end
+
+    test "with fragment source and schema" do
+      assert aql(from(u in {fragment("FOR u IN users RETURN u"), User}, select: u.first_name)) =~
+               "FOR frag0 IN FOR u IN users RETURN u RETURN [ frag0.`first_name` ]"
+    end
+
+    test "with values source raises" do
+      assert_raise Ecto.QueryError, ~r"values/2 sources are not supported", fn ->
+        aql(from(v in values([%{x: 1}], %{x: :integer}), select: v.x))
+      end
+    end
+
+    test "emits SEARCH before join loops" do
+      assert aql(
+               from(uv in UsersView,
+                 join: u in User,
+                 on: u.first_name == uv.first_name,
+                 select: uv.first_name
+               )
+               |> search([uv], uv.first_name == "Joe")
+             ) =~
+               "FOR u0 IN `user_search` SEARCH (u0.`first_name` == 'Joe') FOR u1 IN `users` FILTER u1.`first_name` == u0.`first_name` RETURN [ u0.`first_name` ]"
+    end
+
+    test "raises for unsupported distinct with limit" do
+      assert_raise Ecto.QueryError, ~r"DISTINCT with LIMIT is not supported", fn ->
+        aql(from(u in User, select: u.first_name, distinct: true, limit: 5))
+      end
+    end
+
+    test "raises for unsupported group_by" do
+      assert_raise Ecto.QueryError, ~r"group_by is not supported", fn ->
+        aql(from(u in User, group_by: u.first_name, select: u.first_name))
+      end
+    end
   end
 
   describe "create remove query" do
@@ -219,6 +317,12 @@ defmodule ArangoXEctoTest.QueryTest do
                :update_all
              ) =~
                "FOR u0 IN `users` FILTER (u0.`first_name` == 'Joe') UPDATE u0 WITH {`age`: u0.`age` + 2} IN `users`"
+
+      assert aql(
+               from(a in QueryArrayField, update: [pull: [tags: "a"]]),
+               :update_all
+             ) =~
+               "FOR a0 IN `array_fields` UPDATE a0 WITH {`tags`: REMOVE_VALUE(a0.`tags`, 'a')} IN `array_fields`"
     end
 
     test "with returning" do

@@ -43,7 +43,7 @@ defmodule ArangoXEcto.Behaviour.Schema do
 
     opts = Keyword.merge(opts, source: collection, type: "insert") |> Keyword.put(:prefix, prefix)
 
-    if !Keyword.get(repo.config(), :static, true) do
+    unless adapter_meta.static do
       maybe_create_collection(repo, schema, prefix)
     end
 
@@ -75,7 +75,7 @@ defmodule ArangoXEcto.Behaviour.Schema do
         list,
         on_conflict,
         returning,
-        _placeholders,
+        placeholders,
         opts
       ) do
     return_new = should_return_new?(returning, opts)
@@ -86,12 +86,12 @@ defmodule ArangoXEcto.Behaviour.Schema do
         {replace_conflict?(on_conflict), "overwrite"}
       ])
 
-    docs = build_docs(list)
+    docs = build_docs(list, placeholders)
 
     opts =
       Keyword.merge(opts, source: collection, type: "insert_all") |> Keyword.put(:prefix, prefix)
 
-    if !Keyword.get(repo.config(), :static, true) do
+    unless adapter_meta.static do
       maybe_create_collection(repo, schema, prefix)
     end
 
@@ -111,8 +111,8 @@ defmodule ArangoXEcto.Behaviour.Schema do
       {:ok, %{body: body}} ->
         process_all_docs(body, docs, returning, return_new, on_conflict)
 
-      {:error, %{status: status}} ->
-        {:invalid, status}
+      {:error, error} ->
+        raise error
     end
   end
 
@@ -195,14 +195,29 @@ defmodule ArangoXEcto.Behaviour.Schema do
   Updates a single struct with the given filters.
   """
   @impl true
-  def update(
-        %{repo: repo} = adapter_meta,
-        %{source: collection, schema: schema, prefix: prefix},
-        fields,
-        [{:_key, key}],
-        returning,
-        opts
-      ) do
+  def update(adapter_meta, schema_meta, fields, filters, returning, opts) do
+    {key_filters, extra_filters} = Enum.split_with(filters, &match?({:_key, _}, &1))
+
+    case key_filters do
+      [{:_key, key}] when extra_filters == [] ->
+        update_by_key(adapter_meta, schema_meta, fields, key, returning, opts)
+
+      [{:_key, key}] ->
+        update_by_filters(adapter_meta, schema_meta, fields, key, extra_filters, returning, opts)
+
+      _ ->
+        raise "Updating with filters other than _key is not supported yet"
+    end
+  end
+
+  defp update_by_key(
+         %{repo: repo} = adapter_meta,
+         %{source: collection, schema: schema, prefix: prefix},
+         fields,
+         key,
+         returning,
+         opts
+       ) do
     return_new = should_return_new?(returning, opts)
 
     options = build_options([{return_new, "returnNew"}])
@@ -211,7 +226,7 @@ defmodule ArangoXEcto.Behaviour.Schema do
 
     opts = Keyword.merge(opts, source: collection, type: "update") |> Keyword.put(:prefix, prefix)
 
-    if !Keyword.get(repo.config(), :static, true) do
+    unless adapter_meta.static do
       maybe_create_collection(repo, schema, prefix)
     end
 
@@ -232,11 +247,59 @@ defmodule ArangoXEcto.Behaviour.Schema do
     |> single_doc_result(returning)
   end
 
-  def update(adapter_meta, schema_meta, fields, [{:_key, key} | [_]], returning, options),
-    do: update(adapter_meta, schema_meta, fields, [{:_key, key}], returning, options)
+  # Ecto turns extra changeset filters, such as those from `optimistic_lock/3`,
+  # into a conditional update. The document API cannot express that condition,
+  # so the filter is applied in AQL and no matching document means stale.
+  defp update_by_filters(
+         %{repo: repo} = adapter_meta,
+         %{source: collection, schema: schema, prefix: prefix},
+         fields,
+         key,
+         filters,
+         returning,
+         opts
+       ) do
+    doc = Enum.into(fields, %{})
 
-  def update(_adapter_meta, _schema_meta, _fields, _filters, _returning, _options) do
-    raise "Updating with filters other than _key is not supported yet"
+    opts =
+      Keyword.merge(opts, source: collection, type: "update")
+      |> Keyword.put(:prefix, prefix)
+      |> Keyword.put(:write, collection)
+
+    unless adapter_meta.static do
+      maybe_create_collection(repo, schema, prefix)
+    end
+
+    {filter_aql, filter_vars} = filter_conditions(filters)
+
+    aql =
+      "FOR doc IN @@collection FILTER doc._key == @key" <>
+        filter_aql <>
+        " UPDATE doc WITH @doc IN @@collection RETURN NEW"
+
+    vars = [{"@collection", collection}, {"key", key}, {"doc", doc} | filter_vars]
+
+    case ArangoXEcto.aql_query(adapter_meta, aql, vars, opts) do
+      {:ok, {0, _rows}} ->
+        {:error, :stale}
+
+      {:ok, {_count, [doc | _]}} ->
+        single_doc_result({:ok, doc}, returning)
+
+      {:ok, _} ->
+        {:error, :stale}
+
+      {:error, error} ->
+        raise error
+    end
+  end
+
+  defp filter_conditions(filters) do
+    filters
+    |> Enum.with_index()
+    |> Enum.reduce({"", []}, fn {{field, value}, index}, {aql, vars} ->
+      {aql <> " AND doc.`#{field}` == @filter_#{index}", vars ++ [{"filter_#{index}", value}]}
+    end)
   end
 
   @doc """
@@ -313,15 +376,24 @@ defmodule ArangoXEcto.Behaviour.Schema do
     end
   end
 
-  defp build_docs(fields) when is_list(fields) do
+  defp build_docs(fields, placeholders) when is_list(fields) do
+    placeholders = List.to_tuple(placeholders)
+
     Enum.map(
       fields,
       fn
-        %{} = doc -> doc
-        doc when is_list(doc) -> Enum.into(doc, %{})
+        %{} = doc ->
+          Map.new(doc, fn {key, value} -> {key, resolve_placeholder(value, placeholders)} end)
+
+        doc when is_list(doc) ->
+          Map.new(doc, fn {key, value} -> {key, resolve_placeholder(value, placeholders)} end)
       end
     )
   end
+
+  # Ecto numbers placeholders from 1, so the list is offset by one.
+  defp resolve_placeholder({:placeholder, index}, placeholders), do: elem(placeholders, index - 1)
+  defp resolve_placeholder(value, _placeholders), do: value
 
   defp patch_body_keys(%{} = body) do
     for {k, v} <- body, into: %{}, do: {replacement_key(k), v}

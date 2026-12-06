@@ -380,6 +380,7 @@ defmodule ArangoXEcto do
   alias ArangoXEcto.Behaviour.Transaction
   alias ArangoXEcto.Edge
   alias ArangoXEcto.Migration
+  alias Ecto.Adapter.Queryable
   alias Ecto.Repo.Preloader
 
   @type query :: binary()
@@ -447,9 +448,9 @@ defmodule ArangoXEcto do
         vars,
         opts
       ) do
-    is_write_operation = String.match?(query, ~r/(update|remove) .+/i)
+    is_write_operation = write_operation?(query)
 
-    {query, vars} = process_vars(query, vars)
+    {query, vars} = process_vars(repo.__adapter__(), query, vars)
 
     database = Adapter.get_database(repo, opts)
 
@@ -465,17 +466,20 @@ defmodule ArangoXEcto do
           Enum.reduce(
             stream,
             {0, []},
-            fn resp, {_len, acc} ->
+            fn resp, {count, acc} ->
+              stats = resp.body["extra"]["stats"]
+
               len =
                 if is_write_operation do
-                  resp.body["extra"]["stats"]["writesExecuted"]
+                  stats["writesExecuted"]
                 else
-                  resp.body["extra"]["stats"]["fullCount"]
+                  stats["fullCount"]
                 end
 
-              {len, acc ++ resp.body["result"]}
+              {count + len, [resp.body["result"] | acc]}
             end
           )
+          |> then(fn {count, acc} -> {count, Enum.concat(Enum.reverse(acc))} end)
         end
       )
     rescue
@@ -763,19 +767,33 @@ defmodule ArangoXEcto do
       raise("This function cannot be called in static mode. Please use migrations instead.")
     end
 
-    analyzer_module = view.__analyzer_module__()
-
-    # create the analyzers
-    if not is_nil(analyzer_module) do
-      create_analyzers(repo, analyzer_module, opts)
+    with :ok <- create_view_analyzers(repo, view.__analyzer_module__(), opts),
+         :ok <- create_link_collections(repo, view.__view__(:links), opts) do
+      create_view_command(repo, view, opts)
     end
+  end
 
-    # Create link collections if they don't exist
-    view.__view__(:links)
-    |> Enum.each(fn {collection, _} ->
-      maybe_create_collection(repo, collection)
+  defp create_view_analyzers(_repo, nil, _opts), do: :ok
+
+  defp create_view_analyzers(repo, analyzer_module, opts) do
+    case create_analyzers(repo, analyzer_module, opts) do
+      :ok -> :ok
+      {:error, _success, [{_name, reason} | _]} -> {:error, reason}
+    end
+  end
+
+  # The link collections live in the same database as the view, so the prefix
+  # has to follow the view's options.
+  defp create_link_collections(repo, links, opts) do
+    Enum.reduce_while(links, :ok, fn {collection, _}, :ok ->
+      case maybe_create_collection(repo, collection, opts) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
     end)
+  end
 
+  defp create_view_command(repo, view, opts) do
     name = view.__view__(:name)
     options = view.__view__(:options)
     links = view.__view__(:links)
@@ -847,8 +865,8 @@ defmodule ArangoXEcto do
     Enum.reduce(analyzers, {[], []}, fn analyzer, {success, fail} ->
       case repo.__adapter__().execute_ddl(repo, {:create, analyzer}, opts) do
         {:ok, [{:info, _, _}]} -> {[analyzer.name | success], fail}
-        {:ok, [{:error, reason, _}]} -> {:error, reason}
-        {:error, reason} -> {:error, reason}
+        {:ok, [{:error, reason, _}]} -> {success, [{analyzer.name, reason} | fail]}
+        {:error, reason} -> {success, [{analyzer.name, reason} | fail]}
       end
     end)
     |> case do
@@ -938,13 +956,13 @@ defmodule ArangoXEcto do
           structs_or_struct_or_nil
         when structs_or_struct_or_nil: [Ecto.Schema.t()] | Ecto.Schema.t() | nil
   def preload(struct_or_structs_or_nil, repo, preloads, opts \\ []) do
-    repo = repo.get_dynamic_repo()
+    dynamic_repo = repo.get_dynamic_repo()
 
     Preloader.preload(
       struct_or_structs_or_nil,
-      repo,
+      dynamic_repo,
       preloads,
-      Ecto.Repo.Supervisor.tuplet(repo, prepare_opts(repo, :preload, opts))
+      Ecto.Repo.Supervisor.tuplet(dynamic_repo, prepare_opts(repo, :preload, opts))
     )
     |> load_preload(repo)
   end
@@ -956,6 +974,8 @@ defmodule ArangoXEcto do
     |> repo.default_options()
     |> Keyword.merge(opts)
   end
+
+  defp load_preload(nil, _repo), do: nil
 
   defp load_preload(structs, repo) when is_list(structs),
     do: Enum.map(structs, &load_struct(&1, repo))
@@ -971,23 +991,33 @@ defmodule ArangoXEcto do
     |> Stream.map(&{&1, Map.get(struct, &1.field)})
     |> Stream.reject(&match?(%Ecto.Association.NotLoaded{}, elem(&1, 1)))
     |> Enum.reduce(struct, fn {assoc, values}, s ->
-      values
-      |> Stream.map(fn value ->
-        [source, _] = String.split(value._id, "/", parts: 2, trim: true)
+      schemas =
+        Map.new(assoc.queryables, fn queryable ->
+          fields =
+            queryable.__schema__(:fields)
+            |> Enum.map(&queryable.__schema__(:field_source, &1))
 
-        {Enum.find(assoc.queryables, &(&1.__schema__(:source) == source)), value}
-      end)
-      |> Stream.reject(&is_nil/1)
-      |> Enum.map(fn {inner_schema, attrs} ->
-        fields =
-          inner_schema.__schema__(:fields)
-          |> Enum.map(&inner_schema.__schema__(:field_source, &1))
+          {queryable.__schema__(:source), {queryable, fields}}
+        end)
 
-        map = Map.take(attrs, fields)
+      Map.put(s, assoc.field, load_assoc_values(values, schemas, repo))
+    end)
+  end
 
-        repo.load(inner_schema, map)
-      end)
-      |> then(&Map.put(s, assoc.field, &1))
+  defp load_assoc_values(values, schemas, repo) do
+    values
+    |> Enum.map(fn value ->
+      [source, _] = String.split(value._id, "/", parts: 2, trim: true)
+      {source, value}
+    end)
+    |> Enum.flat_map(fn {source, attrs} ->
+      case Map.fetch(schemas, source) do
+        {:ok, {inner_schema, fields}} ->
+          [repo.load(inner_schema, Map.take(attrs, fields))]
+
+        :error ->
+          []
+      end
     end)
   end
 
@@ -1515,7 +1545,17 @@ defmodule ArangoXEcto do
     |> repo.insert!()
   end
 
+  # In dynamic mode the generated edge module may not exist after a restart,
+  # in which case there is no schema to build the delete query from.
   defp do_delete_all_edges(module, repo, from_id, to_id, opts) do
+    if Code.ensure_loaded?(module) do
+      delete_edge_query(module, repo, from_id, to_id, opts)
+    end
+
+    :ok
+  end
+
+  defp delete_edge_query(module, repo, from_id, to_id, opts) do
     collection_name =
       module
       |> validate_ecto_schema()
@@ -1523,25 +1563,12 @@ defmodule ArangoXEcto do
       |> source_name()
 
     if collection_exists?(repo, collection_name, :edge) do
-      module
-      |> find_edge_by_nodes(repo, from_id, to_id, opts)
-      |> Enum.each(&repo.delete/1)
+      conditions =
+        Keyword.get(opts, :conditions, [])
+        |> Keyword.merge(_from: from_id, _to: to_id)
+
+      repo.delete_all(from(e in module, where: ^conditions))
     end
-
-    :ok
-  end
-
-  defp find_edge_by_nodes(module, repo, from_id, to_id, opts) do
-    conditions =
-      Keyword.get(opts, :conditions, [])
-      |> Keyword.merge(_from: from_id, _to: to_id)
-
-    query =
-      from(module,
-        where: ^conditions
-      )
-
-    repo.all(query)
   end
 
   defp ensure_collections_exists!(module, repo, id1, id2) do
@@ -1567,7 +1594,7 @@ defmodule ArangoXEcto do
     project_prefix = Module.concat(common_parent, "Edges")
     module_name = Module.concat(project_prefix, Macro.camelize(collection_name))
 
-    if Keyword.get(opts, :create, true) and not function_exported?(module_name, :__info__, 1) do
+    if Keyword.get(opts, :create, true) and not Code.ensure_loaded?(module_name) do
       contents =
         quote do
           use ArangoXEcto.Edge,
@@ -1671,11 +1698,10 @@ defmodule ArangoXEcto do
 
     struct = struct(module)
 
-    try do
-      Kernel.apply(module, :changeset, [struct, attrs])
-    rescue
-      UndefinedFunctionError ->
-        Edge.edges_changeset(struct, attrs)
+    if Code.ensure_loaded?(module) and function_exported?(module, :changeset, 2) do
+      module.changeset(struct, attrs)
+    else
+      Edge.edges_changeset(struct, attrs)
     end
     |> validate_edge_ids()
   end
@@ -1714,12 +1740,14 @@ defmodule ArangoXEcto do
     schema
   end
 
-  defp maybe_create_collection(repo, schema) when is_atom(repo) or is_pid(repo) do
+  defp maybe_create_collection(repo, schema, opts) when is_atom(repo) or is_pid(repo) do
     type = ArangoXEcto.schema_type!(schema)
     collection_name = schema.__schema__(:source)
 
-    if !ArangoXEcto.collection_exists?(repo, collection_name, type) do
-      ArangoXEcto.create_collection(repo, schema)
+    if ArangoXEcto.collection_exists?(repo, collection_name, type, opts) do
+      :ok
+    else
+      ArangoXEcto.create_collection(repo, schema, opts)
     end
   end
 
@@ -1745,17 +1773,52 @@ defmodule ArangoXEcto do
   defp maybe_create_indexes(_, _, _, _, _),
     do: raise("Invalid indexes provided. Should be a list of keyword lists.")
 
-  defp process_vars(query, vars) when is_list(vars),
-    do: Enum.reduce(vars, {query, []}, &process_vars(&2, &1))
+  defp process_vars(adapter, query, vars) when is_map(vars),
+    do: process_vars(adapter, query, Map.to_list(vars))
 
-  defp process_vars({query, vars}, {key, %Ecto.Query{} = res}) do
-    val = ArangoXEcto.Query.all(res)
+  defp process_vars(adapter, query, vars) when is_list(vars),
+    do: Enum.reduce(vars, {query, []}, &process_vars(adapter, &2, &1))
 
-    {String.replace(query, "@" <> Atom.to_string(key), val), vars}
+  defp process_vars(adapter, {query, vars}, {key, %Ecto.Query{} = inline}) do
+    {planned, _cast_params, dump_params} =
+      Queryable.plan_query(:all, adapter, inline)
+
+    {aql, inline_vars} = bind_inline_params(ArangoXEcto.Query.all(planned), dump_params)
+    pattern = ~r/(?<!@)@#{Regex.escape(Atom.to_string(key))}\b/
+
+    {Regex.replace(pattern, query, fn _ -> aql end), inline_vars ++ vars}
   end
 
-  defp process_vars({query, vars}, {key, val}),
+  defp process_vars(_adapter, {query, vars}, {key, val}),
     do: {query, [{key, dump(val)} | vars]}
+
+  defp bind_inline_params(aql, []), do: {aql, []}
+
+  # The inlined AQL keeps its own `@1`, `@2` bind names, which would collide with
+  # the outer query and with a second inlined query, so give them unique names.
+  defp bind_inline_params(aql, params) do
+    prefix = "inline_#{System.unique_integer([:positive])}"
+
+    vars =
+      params
+      |> Enum.with_index(1)
+      |> Enum.map(fn {param, idx} -> {"#{prefix}_#{idx}", dump(param)} end)
+
+    aql = Regex.replace(~r/@(\d+)\b/, aql, fn _, idx -> "@#{prefix}_#{idx}" end)
+
+    {aql, vars}
+  end
+
+  @aql_literals ~r/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|\/\/[^\n]*|\/\*.*?\*\//s
+  @write_operation ~r/\b(?:INSERT|UPDATE|REPLACE|REMOVE|UPSERT)\b/i
+
+  # Strings and comments are skipped so that e.g. `LET last_update = ...` or
+  # `"update x"` do not turn a read query into a write query.
+  defp write_operation?(query) do
+    query
+    |> String.replace(@aql_literals, "")
+    |> then(&Regex.match?(@write_operation, &1))
+  end
 
   defp collection_type_to_integer(:document), do: 2
 

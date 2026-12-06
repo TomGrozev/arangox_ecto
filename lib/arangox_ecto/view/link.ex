@@ -124,7 +124,7 @@ defmodule ArangoXEcto.View.Link do
 
   defp validate_options(%__MODULE__{} = link) do
     if valid_option?(link.includeAllFields) and valid_option?(link.trackListPositions) and
-         valid_option?(link.storeValues) and valid_option?(link.inBackground) do
+         valid_store_values?(link.storeValues) and valid_option?(link.inBackground) do
       :ok
     else
       {:error, "Invalid link options"}
@@ -132,6 +132,8 @@ defmodule ArangoXEcto.View.Link do
   end
 
   defp valid_option?(option), do: is_boolean(option) or is_nil(option)
+
+  defp valid_store_values?(value), do: value in [nil, "none", "id"]
 
   defp remove_nil_values(map) do
     Enum.reduce(map, %{}, fn

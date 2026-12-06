@@ -21,8 +21,9 @@ defmodule ArangoXEcto.Behaviour.Queryable do
   @impl true
   def prepare(cmd, query) do
     aql_query = apply(ArangoXEcto.Query, cmd, [query])
+    id = {System.unique_integer([:positive]), cmd != :all}
 
-    {:cache, {System.unique_integer([:positive]), aql_query}}
+    {:cache, {id, aql_query}}
   end
 
   @doc """
@@ -30,7 +31,7 @@ defmodule ArangoXEcto.Behaviour.Queryable do
   """
   @impl true
   def execute(adapter_meta, query_meta, {:cache, update, {id, prepared}}, params, opts) do
-    is_write_operation = String.match?(prepared, ~r/(update|remove) .+/i)
+    is_write_operation = write_query?(id)
 
     case aql_call(
            adapter_meta,
@@ -47,8 +48,8 @@ defmodule ArangoXEcto.Behaviour.Queryable do
     end
   end
 
-  def execute(adapter_meta, query_meta, {:cached, update, _reset, {id, cached}}, params, opts) do
-    is_write_operation = String.match?(cached, ~r/(update|remove) .+/i)
+  def execute(adapter_meta, query_meta, {:cached, _update, _reset, {id, cached}}, params, opts) do
+    is_write_operation = write_query?(id)
 
     case aql_call(
            adapter_meta,
@@ -57,7 +58,6 @@ defmodule ArangoXEcto.Behaviour.Queryable do
            build_options(opts, query_meta, is_write_operation)
          ) do
       {:ok, res} ->
-        update.({id, cached})
         res
 
       {:error, err} ->
@@ -66,7 +66,7 @@ defmodule ArangoXEcto.Behaviour.Queryable do
   end
 
   def execute(adapter_meta, query_meta, {:nocache, {_id, prepared}}, params, opts) do
-    is_write_operation = String.match?(prepared, ~r/(update|remove) .+/i)
+    is_write_operation = write_query?(prepared)
 
     case aql_call(
            adapter_meta,
@@ -81,6 +81,13 @@ defmodule ArangoXEcto.Behaviour.Queryable do
         raise err
     end
   end
+
+  # `prepare/2` knows the Ecto operation, so write-ness rides along in the
+  # cached identifier instead of being guessed from the AQL text.
+  defp write_query?({_id, is_write}), do: is_write
+
+  defp write_query?(prepared) when is_binary(prepared),
+    do: String.match?(prepared, ~r/\b(?:INSERT|UPDATE|REPLACE|REMOVE|UPSERT)\b/i)
 
   defp build_options(opts, %{sources: sources}, is_write) do
     sources = Tuple.to_list(sources)
@@ -108,6 +115,11 @@ defmodule ArangoXEcto.Behaviour.Queryable do
   end
 
   defp prepare_stream(adapter_meta, prepared, params, opts) do
+    params =
+      params
+      |> Enum.with_index(1)
+      |> Map.new(fn {value, index} -> {Integer.to_string(index), value} end)
+
     adapter_meta
     |> ArangoXEcto.Behaviour.Stream.build(prepared, params, opts)
     |> Stream.map(fn %Arangox.Response{
@@ -120,9 +132,7 @@ defmodule ArangoXEcto.Behaviour.Queryable do
     end)
   end
 
-  defp aql_call(%{repo: repo}, query, params, opts) do
-    is_static = Keyword.get(repo.config(), :static, true)
-
+  defp aql_call(%{repo: repo, static: is_static}, query, params, opts) do
     zipped_args =
       Enum.zip(
         Stream.iterate(1, &(&1 + 1))
@@ -134,9 +144,6 @@ defmodule ArangoXEcto.Behaviour.Queryable do
 
     case ArangoXEcto.aql_query(repo, query, zipped_args, opts) do
       {:error, %Arangox.Error{status: 404, error_num: 1203}} when not is_static ->
-        {:ok, {0, []}}
-
-      {:error, :rollback} ->
         {:ok, {0, []}}
 
       any ->
