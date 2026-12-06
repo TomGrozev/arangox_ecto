@@ -41,15 +41,18 @@ To get the adapter integrated with your project, follow these simple steps.
 
 ### Prerequisites
 
-- Elixir 1.16.3+ / Erlang OTP 25.3.2.12+
-  (Others may versions may work but this is the oldest it is tested on)
+- Elixir 1.15+ / Erlang OTP 26+ (CI tests OTP 26 to 28 and Elixir 1.15 to 1.20)
+- Ecto 3.15+
+- ArangoDB 3.12+. ArangoDB 3.11 also works over HTTP. To use VelocyStream on 3.11, add
+  `{:velocy, "~> 0.2"}` to your dependencies and set `client: Arangox.VelocyClient` in your repo
+  config.
 
 ### Installation
 
 Add the following line to your mix dependencies to get started.
 
 ```elixir
-{:arangox_ecto, "~> 2.0"}
+{:arangox_ecto, "~> 2.1"}
 ```
 
 You can find more information in the [Getting Started

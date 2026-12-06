@@ -1,5 +1,118 @@
 # Changelog
 
+## 2.1.0
+
+_This release requires Ecto 3.15, Arangox 0.8, Elixir 1.15 and Erlang/OTP 26 as a
+minimum. It is tested on Elixir 1.20 with OTP 28 and ArangoDB 3.12._
+
+### Upgrading
+
+Arangox 0.8 changes how the adapter talks to ArangoDB. Read the
+[Arangox migration guide](https://hexdocs.pm/arangox/changelog.html) and check
+these points:
+
+- The default transport is HTTP through Mint. ArangoDB 3.12 removed VelocyStream.
+  To keep VelocyStream on ArangoDB 3.11, add `{:velocy, "~> 0.2"}` to your
+  dependencies and set `client: Arangox.VelocyClient` in the repo config.
+  ArangoXEcto no longer depends on `velocy`.
+- Arangox verifies TLS certificates. For a private CA, set
+  `ssl_opts: [cacertfile: "/path/to/ca.pem"]`.
+- Arangox refuses credentials over `http://` to a host that is not on the local
+  machine. Move to TLS, or set `allow_cleartext_auth: true`.
+- `:timeout` is now a deadline that includes the time spent waiting for a pool
+  connection.
+
+### Breaking changes
+
+- Ecto query features that the adapter cannot express in AQL now raise
+  `Ecto.QueryError` at query time: `group_by`, `having`, `combinations`, CTEs,
+  `distinct` together with `limit`, `limit` with ties and `values/2`. Before,
+  they produced wrong AQL or were dropped.
+- Migration DDL errors now raise `Ecto.MigrationError`. Before, the migrator
+  logged the error and continued. Unknown migration commands and missing
+  migration callbacks also raise.
+- `ArangoXEcto.aql_query/4` returns the number of documents written for a data
+  modification query (for example, `{1, []}` for one `INSERT`). For a read
+  query, it returns the count of all batches added together.
+- `ArangoXEcto.create_view/3` returns `{:error, reason}` when it cannot create an
+  analyzer or a link collection. Before, it created the view without them.
+- `ArangoXEcto.create_analyzers/3` returns each failure as `{name, reason}`.
+- `:decimal` fields are strings in the generated JSON schema, to match how the
+  adapter stores them.
+- `:enum` and `:const` JSON schema rules no longer force `type: "string"`.
+- JSON schema options set to `false` are kept. For example,
+  `additional_properties: false` now rejects extra keys.
+
+### Enhancements
+
+- Support Ecto 3.15, Arangox 0.8, Elixir 1.20 and Erlang/OTP 28.
+- Fewer database round trips for inserts, updates and deletes.
+- `ArangoXEcto.aql_query/4` accepts variables as a map.
+- Query support for `identifier/1`, arithmetic operators, `count/2` with
+  `:distinct` (as `COUNT_DISTINCT`), and `sum`, `avg`, `min` and `max` through
+  `COLLECT AGGREGATE`.
+- `order_by` maps `:asc_nulls_first`, `:desc_nulls_last` and the other null
+  orderings to AQL.
+- Index migrations default to persistent indexes and accept the ArangoDB 3.12
+  index options.
+- JSON schema generation accepts `min_items`, `max_items`, `unique_items`,
+  `content_encoding`, `content_media_type`, zero lengths, float bounds and
+  fractional `multiple_of`. It supports the `:id`, `:binary_id`, `:binary`,
+  `:time`, `:time_usec`, `:any` and `{:map, type}` field types.
+- Collection alter commands accept `add_if_not_exists` and `remove_if_exists`.
+- `graph/3` documents the `:on_delete` option.
+
+### Fixes
+
+- Fix compilation of schemas and views on Ecto 3.13 and later.
+- Validate graph and edge associations through `after_verify_validation/1`.
+  Ecto 3.13 replaced the `after_compile_validation/2` callback with it.
+- Escape single quotes in query constants. Before, a constant with a single
+  quote could change the AQL query.
+- Put `SEARCH` before joins in view queries, so that view searches with joins
+  are valid AQL.
+- Support `{fragment, Schema}` query sources.
+- `update_all` with `pull` removes every matching value.
+- `graph/5` query helpers accept a literal depth range and a direction.
+- `Repo.stream/2` binds named parameters.
+- Optimistic locking raises `Ecto.StaleEntryError` for a stale update.
+- `insert_all` resolves `placeholders` to the right values.
+- Conditional updates on a document with a filter use the right collection
+  bind parameter and raise on failure.
+- Microsecond time and datetime types load with their precision.
+- A transaction that fails to start raises.
+- The adapter finds write operations from the Ecto operation, not from the
+  query text.
+- `ArangoXEcto.aql_query/4` ignores string literals and comments when it checks
+  for writes, so a read query that contains the word "update" is a read.
+- GeoJSON fields no longer add a default CRS or SRID.
+- Inline Ecto queries in `ArangoXEcto.aql_query/4` are planned through the
+  adapter, and their parameters get unique bind names.
+- `ArangoXEcto.preload/4` returns `nil` for `nil` input, works with dynamic
+  repos, and loads results from more than one collection.
+- `ArangoXEcto.delete_all_edges/4` runs one query and does nothing when a
+  dynamic edge module is missing.
+- `__id__` works in schemas whose `schema/2` block has one expression.
+- Graph associations follow the edge direction for inbound associations.
+- `on_delete: :delete_all` removes only the edges and documents connected to
+  the deleted record, in the association's collections. It uses the record's
+  prefix and raises on failure.
+- The `:where` option of a graph association filters preloads.
+- `cast_graph/3` updates use the struct module. A related record that does not
+  match a queryable gives a changeset error.
+- Migration `execute/1` accepts a list of AQL queries.
+- View migrations keep the order of `primarySort` and `storedValues`, and
+  `remove_link` works. View options default to `[]`.
+- Reversing `create_if_not_exists` for an analyzer drops it.
+- Analyzer pipelines keep their order, and nested `minhash` analyzers work.
+- The `_migrations` collection is created in the prefix database.
+- Collection alters keep the collection `:schema`, and work on collections
+  with no schema.
+- JSON schema `:boolean` fields are nullable by default, and nested
+  `embeds_many` fields can be altered.
+- Test support files no longer trigger the `:test_load_filters` warning on
+  Elixir 1.19 and later.
+
 ## 2.0.1
 
 ### Fixes

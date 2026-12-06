@@ -16,7 +16,7 @@ reading, updating and deleting records.
 Add the following line to your mix dependencies to get started.
 
 ```elixir
-{:arangox_ecto, "~> 2.0"}
+{:arangox_ecto, "~> 2.1"}
 ```
 
 To install these dependencies, we will run this command:
@@ -33,13 +33,18 @@ To connect to the database you need to specify the config values like so:
 ```elixir
 config :my_app, MyApp.Repo,
   database: "my_db",
-  endpoints: "http://1.2.3.4:8529",
+  endpoints: "https://db.example.com:8529",
   username: "root",
-  password: "root",
+  password: "root"
 ```
 
 Only `database` and `endpoints` are required but there are other available
 options can be found in the [Arangox docs](https://hexdocs.pm/arangox/Arangox.html#start_link/1).
+
+Arangox verifies TLS certificates against the system trust store. For a
+certificate signed by a private CA, pass `ssl_opts: [cacertfile: "/path/to/ca.pem"]`.
+Arangox refuses to send credentials over a plain `http://` endpoint that is not on
+the local machine. To allow it anyway, set `allow_cleartext_auth: true`.
 
 The database should be setup using the following.
 

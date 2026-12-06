@@ -18,17 +18,22 @@ jobs:
       FORCE_COLOR: 1
     strategy:
       matrix:
-        otp: [25.3.2.12, 26.2.5, 27.2]
-        elixir: [1.16.3, 1.17.3, 1.18.1]
-        exclude:
-          - otp: 27.2
-            elixir: 1.16.3
+        include:
+          # Oldest supported pair, then the newest Elixir for each OTP release.
+          - otp: "26"
+            elixir: "1.15"
+          - otp: "27"
+            elixir: "1.18"
+          - otp: "28"
+            elixir: "1.19"
+          - otp: "28"
+            elixir: "1.20"
 
     steps:
       - uses: actions/checkout@v4
       - uses: xinova/arangodb-action@v1
         with:
-          arangodb version: "3.11"
+          arangodb version: "3.12"
         env:
           ARANGO_ROOT_PASSWORD: "CI-PIPELINE"
       - uses: erlef/setup-beam@v1
