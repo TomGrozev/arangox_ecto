@@ -88,6 +88,9 @@ these points:
 - GeoJSON fields no longer add a default CRS or SRID.
 - Inline Ecto queries in `ArangoXEcto.aql_query/4` are planned through the
   adapter, and their parameters get unique bind names.
+- `ArangoXEcto.create_collection/3` and `ArangoXEcto.create_view/3` create
+  collections and indexes in the `:prefix` database. Before, they used the
+  default database.
 - `ArangoXEcto.preload/4` returns `nil` for `nil` input, works with dynamic
   repos, and loads results from more than one collection.
 - `ArangoXEcto.delete_all_edges/4` runs one query and does nothing when a

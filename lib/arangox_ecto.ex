@@ -912,7 +912,12 @@ defmodule ArangoXEcto do
     # will throw if not a schema
     type = ArangoXEcto.schema_type!(schema)
     collection_name = source_name(schema)
-    collection_opts = schema.__collection_options__() |> Keyword.put(:type, type)
+    # The migrator takes the target database from the struct's prefix, not from opts.
+    collection_opts =
+      schema.__collection_options__()
+      |> Keyword.put(:type, type)
+      |> Keyword.merge(Keyword.take(opts, [:prefix]))
+
     indexes = schema.__collection_indexes__()
 
     collection = Migration.collection(collection_name, collection_opts)
@@ -1764,7 +1769,12 @@ defmodule ArangoXEcto do
       index, _acc ->
         {fields, index_opts} = Keyword.pop(index, :fields)
 
-        index_mod = Migration.index(collection_name, fields, index_opts)
+        index_mod =
+          Migration.index(
+            collection_name,
+            fields,
+            Keyword.merge(index_opts, Keyword.take(opts, [:prefix]))
+          )
 
         repo.__adapter__().execute_ddl(meta, {:create, index_mod}, opts)
     end)

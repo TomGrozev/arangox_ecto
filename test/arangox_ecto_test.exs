@@ -329,6 +329,24 @@ defmodule ArangoXEctoTest do
       assert :ok = ArangoXEcto.create_view(DynamicRepo, ArangoXEcto.Integration.AnalyzerTestView)
     end
 
+    test "creates the view and its link collections in the prefix database" do
+      tenant_config =
+        Keyword.put(DynamicRepo.config(), :database, "tenant1_arangox_ecto_dynamic_test")
+
+      _ = ArangoXEcto.Adapter.storage_down(tenant_config)
+      :ok = ArangoXEcto.Adapter.storage_up(tenant_config)
+      on_exit(fn -> ArangoXEcto.Adapter.storage_down(tenant_config) end)
+
+      # `users` already exists in the default database, so a prefix that is
+      # ignored makes collection creation fail with "duplicate name".
+      assert :ok =
+               ArangoXEcto.create_view(DynamicRepo, ArangoXEcto.Integration.UsersView,
+                 prefix: "tenant1"
+               )
+
+      assert ArangoXEcto.collection_exists?(DynamicRepo, "users", :document, prefix: "tenant1")
+    end
+
     test "cannot create view in static mode" do
       assert_raise RuntimeError, ~r/This function cannot be called in static mode/, fn ->
         ArangoXEcto.create_view(TestRepo, ArangoXEcto.Integration.AnalyzerTestView)
