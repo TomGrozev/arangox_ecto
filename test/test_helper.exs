@@ -3,7 +3,7 @@ Logger.configure(level: :info)
 Code.require_file("./support/test_repo.ex", __DIR__)
 Code.require_file("./support/file_helpers.exs", __DIR__)
 
-alias ArangoXEcto.Integration.{PoolRepo, TestRepo, DynamicRepo}
+alias ArangoXEcto.Integration.{DynamicRepo, PoolRepo, TestRepo}
 
 Application.put_env(:arangox_ecto, PoolRepo,
   pool_size: 10,

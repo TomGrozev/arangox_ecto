@@ -3,10 +3,10 @@ defmodule ArangoXEcto.MigrationTest do
 
   use ArangoXEcto.Migration
 
-  alias ArangoXEcto.View.Link
   alias ArangoXEcto.Migration.{Analyzer, Collection, Index, View}
-  alias ArangoXEcto.TestRepo
   alias ArangoXEcto.Migration.{Runner, SchemaMigration}
+  alias ArangoXEcto.TestRepo
+  alias ArangoXEcto.View.Link
 
   setup meta do
     config = Application.get_env(:arangox_ecto, TestRepo, [])

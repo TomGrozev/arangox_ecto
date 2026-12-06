@@ -4,8 +4,8 @@ defmodule ArangoXEctoTest.Integration.RelationshipTest do
 
   import CompileTimeAssertions
 
-  alias ArangoXEcto.Integration.TestRepo
   alias ArangoXEcto.Integration.{Comment, Post, User, UserContent, UserPosts}
+  alias ArangoXEcto.Integration.TestRepo
 
   describe "many relationship" do
     test "cast edge connection" do

@@ -23,6 +23,8 @@ defmodule ArangoXEcto.Integration.Repo do
 end
 
 defmodule MigrationsAgent do
+  @moduledoc false
+
   use Agent
 
   def start_link(versions) do
@@ -43,6 +45,8 @@ defmodule MigrationsAgent do
 end
 
 defmodule ArangoXEcto.TestAdapter do
+  @moduledoc false
+
   @behaviour Ecto.Adapter
   @behaviour Ecto.Adapter.Queryable
   @behaviour Ecto.Adapter.Schema
@@ -125,22 +129,28 @@ defmodule ArangoXEcto.TestAdapter do
 end
 
 defmodule ArangoXEcto.Integration.PoolRepo do
+  @moduledoc false
+
   use ArangoXEcto.Integration.Repo, otp_app: :arangox_ecto, adapter: ArangoXEcto.Adapter
 end
 
 defmodule ArangoXEcto.Integration.TestRepo do
+  @moduledoc false
   use ArangoXEcto.Integration.Repo,
     otp_app: :arangox_ecto,
     adapter: ArangoXEcto.Adapter
 end
 
 defmodule ArangoXEcto.Integration.DynamicRepo do
+  @moduledoc false
   use ArangoXEcto.Integration.Repo,
     otp_app: :arangox_ecto,
     adapter: ArangoXEcto.Adapter
 end
 
 defmodule ArangoXEcto.TestRepo do
+  @moduledoc false
+
   use Ecto.Repo, otp_app: :arangox_ecto, adapter: ArangoXEcto.TestAdapter
 
   def default_options(_operation) do
@@ -149,6 +159,8 @@ defmodule ArangoXEcto.TestRepo do
 end
 
 defmodule ArangoXEcto.MigrationTestRepo do
+  @moduledoc false
+
   use Ecto.Repo, otp_app: :arangox_ecto, adapter: ArangoXEcto.TestAdapter
 end
 

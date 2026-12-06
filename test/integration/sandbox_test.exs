@@ -5,9 +5,9 @@ defmodule ArangoXEcto.Integration.SandboxTest do
 
   import ExUnit.CaptureLog
 
-  alias ArangoXEcto.Sandbox
   alias ArangoXEcto.Integration.{PoolRepo, TestRepo}
   alias ArangoXEcto.Integration.User
+  alias ArangoXEcto.Sandbox
 
   Application.put_env(
     :arangox_ecto,

@@ -245,24 +245,28 @@ defmodule ArangoXEcto.View do
     # as the Elixir compiler will solve dependencies.
     if Code.can_await_module_compilation?() do
       for {schema, link} <- module.__view__(:links) do
-        if !(is_atom(schema) and
-               (ArangoXEcto.document?(schema) or ArangoXEcto.edge?(schema))) do
-          IO.warn(
-            "the schema passed must be an Ecto schema, got: #{inspect(schema)}",
-            Macro.Env.stacktrace(env)
-          )
-        end
-
-        if !Link.valid?(link) do
-          IO.warn(
-            "the link is invalid for field `#{schema}` got: #{inspect(link)}",
-            Macro.Env.stacktrace(env)
-          )
-        end
+        validate_link(env, schema, link)
       end
     end
 
     :ok
+  end
+
+  defp validate_link(env, schema, link) do
+    if !(is_atom(schema) and
+           (ArangoXEcto.document?(schema) or ArangoXEcto.edge?(schema))) do
+      IO.warn(
+        "the schema passed must be an Ecto schema, got: #{inspect(schema)}",
+        Macro.Env.stacktrace(env)
+      )
+    end
+
+    if !Link.valid?(link) do
+      IO.warn(
+        "the link is invalid for field `#{schema}` got: #{inspect(link)}",
+        Macro.Env.stacktrace(env)
+      )
+    end
   end
 
   # coveralls-ignore-stop

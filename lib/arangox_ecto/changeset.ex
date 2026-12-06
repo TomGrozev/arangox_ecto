@@ -467,30 +467,34 @@ defmodule ArangoXEcto.Changeset do
           mod.changeset(struct, params)
         rescue
           e in UndefinedFunctionError ->
-            case __STACKTRACE__ do
-              [{^mod, :changeset, args_or_arity, _} | _]
-              when args_or_arity == 2 or length(args_or_arity) == 2 ->
-                reraise ArgumentError,
-                        [
-                          message: """
-                          the module #{inspect(mod)} does not define a changeset/2 function,
-                          which is used by cast_graph/3. You need to either:
-                            
-                            1. implement the changeset/2 function
-                            2. pass the :with option to cast_graph/3 with an anonymous function of arity 2
-                          """
-                        ],
-                        __STACKTRACE__
-
-              stacktrace ->
-                reraise e, stacktrace
-            end
+            reraise_undefined_changeset(e, mod, __STACKTRACE__)
         end
       end
 
       {mod, fun}
     end
     |> Map.new()
+  end
+
+  defp reraise_undefined_changeset(e, mod, stacktrace) do
+    case stacktrace do
+      [{^mod, :changeset, args_or_arity, _} | _]
+      when args_or_arity == 2 or length(args_or_arity) == 2 ->
+        reraise ArgumentError,
+                [
+                  message: """
+                  the module #{inspect(mod)} does not define a changeset/2 function,
+                  which is used by cast_graph/3. You need to either:
+
+                    1. implement the changeset/2 function
+                    2. pass the :with option to cast_graph/3 with an anonymous function of arity 2
+                  """
+                ],
+                stacktrace
+
+      _stacktrace ->
+        reraise e, stacktrace
+    end
   end
 
   defp validate_on_cast!(on_cast, _related) when is_function(on_cast, 2), do: :ok

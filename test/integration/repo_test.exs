@@ -5,8 +5,8 @@ defmodule ArangoXEcto.Integration.RepoTest do
   import Ecto.Query
   import ExUnit.CaptureLog
 
-  alias ArangoXEcto.Integration.{DynamicRepo, TestRepo}
   alias ArangoXEcto.Integration.{Comment, Post, User}
+  alias ArangoXEcto.Integration.{DynamicRepo, TestRepo}
 
   test "if the repo is already started" do
     assert {:error, {:already_started, _}} = TestRepo.start_link()

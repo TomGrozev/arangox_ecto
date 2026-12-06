@@ -108,9 +108,9 @@ defmodule ArangoXEcto.Migrator do
 
   require Logger
 
-  alias ArangoXEcto.View.Link
-  alias ArangoXEcto.Migration.{Runner, SchemaMigration}
   alias ArangoXEcto.Migration.{Analyzer, Collection, Index, JsonSchema, View}
+  alias ArangoXEcto.Migration.{Runner, SchemaMigration}
+  alias ArangoXEcto.View.Link
 
   @type command :: :create | :create_if_not_exists | :drop | :drop_if_exists
   @type subcommand :: :add | :add_enum | :rename
@@ -1040,11 +1040,13 @@ defmodule ArangoXEcto.Migrator do
   defp load_migration!({version, _, file}) when is_binary(file) do
     loaded_modules = file |> Code.compile_file() |> Enum.map(&elem(&1, 0))
 
-    if mod = Enum.find(loaded_modules, &migration?/1) do
-      {version, mod}
-    else
-      raise Ecto.MigrationError,
-            "file #{Path.relative_to_cwd(file)} is not an ArangoXEcto.Migration"
+    case Enum.find(loaded_modules, &migration?/1) do
+      nil ->
+        raise Ecto.MigrationError,
+              "file #{Path.relative_to_cwd(file)} is not an ArangoXEcto.Migration"
+
+      mod ->
+        {version, mod}
     end
   end
 
