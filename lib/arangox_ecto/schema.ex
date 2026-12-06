@@ -38,34 +38,16 @@ defmodule ArangoXEcto.Schema do
         end
       end
   """
-  require Ecto.Schema
-
   defmacro __using__(_) do
     quote do
-      import unquote(__MODULE__)
+      use Ecto.Schema
+      # Re-importing replaces `use Ecto.Schema`'s import so that `schema/2` resolves to ours.
       import Ecto.Schema, only: [embedded_schema: 1]
+      import unquote(__MODULE__)
       import ArangoXEcto.Association
 
       @primary_key {:id, :binary_id, autogenerate: true, source: :_key}
-      @timestamps_opts []
       @foreign_key_type :binary_id
-      @schema_prefix nil
-      @schema_context nil
-      @field_source_mapper fn x -> x end
-
-      Module.register_attribute(__MODULE__, :ecto_primary_keys, accumulate: true)
-      Module.register_attribute(__MODULE__, :ecto_fields, accumulate: true)
-      Module.register_attribute(__MODULE__, :ecto_virtual_fields, accumulate: true)
-      Module.register_attribute(__MODULE__, :ecto_query_fields, accumulate: true)
-      Module.register_attribute(__MODULE__, :ecto_field_sources, accumulate: true)
-      Module.register_attribute(__MODULE__, :ecto_assocs, accumulate: true)
-      Module.register_attribute(__MODULE__, :ecto_embeds, accumulate: true)
-      Module.register_attribute(__MODULE__, :ecto_raw, accumulate: true)
-      Module.register_attribute(__MODULE__, :ecto_autogenerate, accumulate: true)
-      Module.register_attribute(__MODULE__, :ecto_autoupdate, accumulate: true)
-      Module.register_attribute(__MODULE__, :ecto_redact_fields, accumulate: true)
-      Module.put_attribute(__MODULE__, :ecto_derive_inspect_for_redacted_fields, true)
-      Module.put_attribute(__MODULE__, :ecto_autogenerate_id, nil)
 
       def __collection_options__, do: []
       def __collection_indexes__, do: []

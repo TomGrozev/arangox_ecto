@@ -405,6 +405,10 @@ defmodule ArangoXEcto.View do
     end
   end
 
+  # Builds the `__schema__/1,2` clauses a view needs to be queried like an Ecto schema. Views
+  # are read-only and have no associations, embeds or virtual fields. This mirrors what
+  # `Ecto.Schema` generates rather than calling its private helpers, whose shape changes
+  # between Ecto releases.
   @doc false
   def __schema__(links) do
     {primary_keys, query_fields, fields, field_sources} =
@@ -420,15 +424,49 @@ defmodule ArangoXEcto.View do
         end
       )
 
-    [
-      [
-        {[:primary_key], MapSet.to_list(primary_keys)},
-        {[:query_fields], MapSet.to_list(query_fields)},
-        {[:hash], :erlang.phash2({primary_keys, query_fields})},
-        {[:fields], Enum.map(fields, &elem(&1, 0))}
-      ]
-      | Ecto.Schema.__schema__(fields, field_sources, [], [], [])
+    load =
+      for {name, type} <- fields do
+        if alias = field_sources[name], do: {name, {:source, alias, type}}, else: {name, type}
+      end
+
+    dump =
+      for {name, type} <- fields,
+          into: %{},
+          do: {name, {field_sources[name] || name, type, :always}}
+
+    single_arg = [
+      {[:primary_key], MapSet.to_list(primary_keys)},
+      {[:query_fields], MapSet.to_list(query_fields)},
+      {[:hash], :erlang.phash2({primary_keys, query_fields})},
+      {[:fields], Map.keys(fields)},
+      {[:dump], Macro.escape(dump)},
+      {[:load], Macro.escape(load)},
+      {[:associations], []},
+      {[:embeds], []},
+      {[:virtual_fields], []},
+      {[:redact_fields], []},
+      {[:autogenerate_fields], []},
+      {[:read_after_writes], []},
+      {[:autogenerate_id], nil},
+      {[:autogenerate], []},
+      {[:autoupdate], []}
     ]
+
+    field_sources_quoted =
+      for {name, _type} <- fields, do: {[:field_source, name], field_sources[name] || name}
+
+    types_quoted = for {name, type} <- fields, do: {[:type, name], Macro.escape(type)}
+
+    catch_all = [
+      {[:field_source, quote(do: _)], nil},
+      {[:type, quote(do: _)], nil},
+      {[:virtual_type, quote(do: _)], nil},
+      {[:association, quote(do: _)], nil},
+      {[:embed, quote(do: _)], nil},
+      {[:on_writable_violation, quote(do: _)], :nothing}
+    ]
+
+    [single_arg, field_sources_quoted, types_quoted, catch_all]
   end
 
   ###########
@@ -439,7 +477,7 @@ defmodule ArangoXEcto.View do
     Enum.reduce(schema.__schema__(:fields), {fields, field_sources}, fn field,
                                                                         {a_fields,
                                                                          a_field_sources} ->
-      {Map.put_new(a_fields, field, {schema.__schema__(:type, field), :always}),
+      {Map.put_new(a_fields, field, schema.__schema__(:type, field)),
        Map.put_new(a_field_sources, field, schema.__schema__(:field_source, field))}
     end)
   end

@@ -361,8 +361,6 @@ defmodule ArangoXEcto.Migration do
       end
   """
 
-  require Logger
-
   alias ArangoXEcto.Analyzer
   alias ArangoXEcto.Migration.Runner
   alias ArangoXEcto.View.Link

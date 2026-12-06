@@ -1,29 +1,34 @@
 defmodule ArangoXEcto.MixProject do
   use Mix.Project
 
-  @version "2.0.1"
+  @version "2.1.0"
   @source_url "https://github.com/TomGrozev/arangox_ecto"
 
   def project do
     [
       app: :arangox_ecto,
       version: @version,
-      elixir: "~> 1.10",
+      elixir: "~> 1.15",
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       test_coverage: [tool: ExCoveralls],
-      preferred_cli_env: [
-        coveralls: :test,
-        "coveralls.detail": :test,
-        "coveralls.github": :test,
-        "coveralls.html": :test
-      ],
       # Hex
       description: "An ArangoDB adapter for Ecto supporting Ecto queries and graph queries.",
       package: package(),
       # Docs
       name: "ArangoX Ecto",
       docs: docs()
+    ]
+  end
+
+  def cli do
+    [
+      preferred_envs: [
+        coveralls: :test,
+        "coveralls.detail": :test,
+        "coveralls.github": :test,
+        "coveralls.html": :test
+      ]
     ]
   end
 
@@ -44,15 +49,15 @@ defmodule ArangoXEcto.MixProject do
   defp deps do
     [
       ecto_dep(),
-      {:arangox, "~> 0.6.0"},
-      {:velocy, "~> 0.1"},
-      {:jason, "~> 1.2"},
-      {:geo, "~> 3.0"},
-      {:ex_doc, "~> 0.31", only: :dev, runtime: false},
-      {:credo, "~> 1.7.4", only: [:dev, :test], runtime: false},
-      {:doctor, "~> 0.21.0", only: [:dev, :test], runtime: false},
-      {:git_hooks, "~> 0.7.0", only: [:test, :dev], runtime: false},
-      {:excoveralls, "~> 0.18", only: :test}
+      {:arangox, "~> 0.8"},
+      {:mint, "~> 1.9"},
+      {:jason, "~> 1.4"},
+      {:geo, "~> 4.1"},
+      {:ex_doc, "~> 0.40", only: :dev, runtime: false},
+      {:credo, "~> 1.7.19", only: [:dev, :test], runtime: false},
+      {:doctor, "~> 0.23.0", only: [:dev, :test], runtime: false},
+      {:git_hooks, "~> 0.9.0", only: [:test, :dev], runtime: false},
+      {:excoveralls, "~> 0.18.5", only: :test}
     ]
   end
 
@@ -60,7 +65,7 @@ defmodule ArangoXEcto.MixProject do
     if path = System.get_env("ECTO_PATH") do
       {:ecto, path: path}
     else
-      {:ecto, "~> 3.12"}
+      {:ecto, "~> 3.15"}
     end
   end
 

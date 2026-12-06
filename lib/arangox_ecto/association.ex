@@ -1,6 +1,5 @@
 defmodule ArangoXEcto.Association do
   @moduledoc false
-  require Ecto.Schema
 
   defmodule EdgeMany do
     @moduledoc """
@@ -69,35 +68,24 @@ defmodule ArangoXEcto.Association do
 
     # coveralls-ignore-start
     @impl true
-    def after_compile_validation(%{queryables: queryables, related_key: related_key}, env)
+    def after_verify_validation(%{queryables: queryables, related_key: related_key})
         when is_list(queryables) do
-      Enum.find_value(queryables, fn queryable ->
-        compiled = Ecto.Association.ensure_compiled(queryable, env)
-
+      Enum.find_value(queryables, :ok, fn queryable ->
         cond do
-          compiled == :skip ->
-            nil
-
-          compiled == :not_found ->
-            "association schema #{inspect(queryable)} does not exist"
+          not Code.ensure_loaded?(queryable) ->
+            {:error, "association schema #{inspect(queryable)} does not exist"}
 
           not function_exported?(queryable, :__schema__, 2) ->
-            "associated module #{inspect(queryable)} is not an Ecto"
+            {:error, "associated module #{inspect(queryable)} is not an Ecto schema"}
 
           is_nil(queryable.__schema__(:type, related_key)) ->
-            "association schema #{inspect(queryable)} does not have field #{related_key}"
+            {:error,
+             "association schema #{inspect(queryable)} does not have field #{related_key}"}
 
           true ->
             nil
         end
       end)
-      |> case do
-        nil ->
-          :ok
-
-        error ->
-          {:error, error}
-      end
     end
 
     # coveralls-ignore-stop
@@ -306,45 +294,30 @@ defmodule ArangoXEcto.Association do
 
     # coveralls-ignore-start
     @impl true
-    def after_compile_validation(%{queryables: queryables, edge: edge}, env) do
-      case validate_queryables(queryables, edge, env) do
-        nil ->
-          :ok
+    def after_verify_validation(%{queryables: queryables, edge: edge}) do
+      cond do
+        not Code.ensure_loaded?(edge) ->
+          {:error, ":edge schema #{inspect(edge)} does not exist"}
 
-        error ->
-          {:error, error}
+        not function_exported?(edge, :__edge__, 0) ->
+          {:error, ":edge module #{inspect(edge)} is not an Edge schema"}
+
+        true ->
+          Enum.find_value(queryables, :ok, &validate_queryable/1)
       end
     end
 
-    defp validate_queryables(queryables, edge, env) do
-      edge_compiled = Ecto.Association.ensure_compiled(edge, env)
+    defp validate_queryable(queryable) do
+      cond do
+        not Code.ensure_loaded?(queryable) ->
+          {:error, "association schema #{inspect(queryable)} does not exist"}
 
-      Enum.find_value(queryables, fn queryable ->
-        compiled = Ecto.Association.ensure_compiled(queryable, env)
+        not function_exported?(queryable, :__schema__, 2) ->
+          {:error, "associated module #{inspect(queryable)} is not an Ecto schema"}
 
-        cond do
-          compiled == :skip ->
-            nil
-
-          compiled == :not_found ->
-            "association schema #{inspect(queryable)} does not exist"
-
-          not function_exported?(queryable, :__schema__, 2) ->
-            "associated module #{inspect(queryable)} is not an Ecto"
-
-          edge_compiled == :skip ->
-            nil
-
-          edge_compiled == :not_found ->
-            ":edge schema #{inspect(edge)} does not exist"
-
-          not function_exported?(edge, :__edge__, 0) ->
-            ":edge module #{inspect(edge)} is not an Edge schema"
-
-          true ->
-            nil
-        end
-      end)
+        true ->
+          nil
+      end
     end
 
     # coveralls-ignore-stop
