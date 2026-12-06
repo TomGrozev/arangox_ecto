@@ -43,10 +43,7 @@ jobs:
             ${{ runner.os }}-mix-
       - run: mix deps.get
       - run: mix deps.compile
-      - run: mix format --check-formatted
-      - run: mix compile --warnings-as-errors
-      - run: mix credo
-      - run: mix doctor --summary
+      - run: mix precommit
       - run: mix test
         env:
           DB_ENDPOINT: "http://localhost:8529"

@@ -17,7 +17,19 @@ defmodule ArangoXEcto.MixProject do
       package: package(),
       # Docs
       name: "ArangoX Ecto",
-      docs: docs()
+      docs: docs(),
+      aliases: aliases()
+    ]
+  end
+
+  defp aliases do
+    [
+      precommit: [
+        "format --check-formatted",
+        "compile --warnings-as-errors",
+        "credo",
+        "doctor --summary"
+      ]
     ]
   end
 
